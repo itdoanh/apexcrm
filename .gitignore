@@ -1,0 +1,46 @@
+# Bí mật và cấu hình cục bộ: không bao giờ đưa lên git
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets/
+
+# Build và cache
+node_modules/
+dist/
+build/
+coverage/
+target/
+*.test
+*.out
+*.exe
+*.dll
+*.so
+*.dylib
+.vite/
+.turbo/
+*.tsbuildinfo
+
+# Dữ liệu cục bộ
+*.log
+tmp/
+.tmp/
+pgdata/
+minio-data/
+clickhouse-data/
+kafka-data/
+valkey-data/
+
+# Trình soạn thảo và hệ điều hành
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Python
+__pycache__/
+*.pyc
