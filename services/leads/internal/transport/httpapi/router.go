@@ -22,6 +22,20 @@ func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger) http.Han
 	mux.Handle("POST /api/v1/leads/sources", auth(http.HandlerFunc(h.CreateSource)))
 	mux.Handle("POST /api/v1/leads/import", auth(http.HandlerFunc(h.ImportFile)))
 
+	// Danh mục trạng thái động. Đọc thì mọi người dùng đã xác thực đều được,
+	// ghi thì quyền do use case kiểm tra theo cấp bậc.
+	mux.Handle("GET /api/v1/statuses", auth(http.HandlerFunc(h.ListStatuses)))
+	mux.Handle("POST /api/v1/statuses", auth(http.HandlerFunc(h.CreateStatus)))
+	mux.Handle("GET /api/v1/statuses/{code}", auth(http.HandlerFunc(h.GetStatus)))
+	mux.Handle("PATCH /api/v1/statuses/{code}", auth(http.HandlerFunc(h.UpdateStatus)))
+
+	// Đổi trạng thái lead, kèm cơ chế đếm "Không nghe máy" 1/2/3.
+	mux.Handle("PUT /api/v1/leads/{id}/status", auth(http.HandlerFunc(h.ChangeStatus)))
+
+	// Chuyển nhân sự sở hữu lead. Chu kỳ sở hữu mới bắt đầu nên bộ đếm được đặt lại.
+	mux.Handle("POST /api/v1/leads/{id}/transfer", auth(http.HandlerFunc(h.TransferLead)))
+	mux.Handle("GET /api/v1/leads/{id}/ownership-history", auth(http.HandlerFunc(h.ListOwnershipHistory)))
+
 	// Webhook không dùng Bearer token: xác thực bằng token đường dẫn và chữ ký HMAC trên body.
 	mux.HandleFunc("POST /api/v1/webhooks/leads/{token}", h.ReceiveWebhook)
 

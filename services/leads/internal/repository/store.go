@@ -72,8 +72,14 @@ func mapErr(op string, err error) error {
 }
 
 // leadColumns là danh sách cột đọc lead. Thứ tự phải khớp với scanLead.
+//
+// Ba cột chủ sở hữu được đọc dạng nullable vì lead nằm trong kho số không có chủ
+// sở hữu (migration 0008 cho phép NULL). Dùng `COALESCE` để chuyển NULL thành
+// chuỗi rỗng và số 0, vì các giá trị này đã mang ý nghĩa "không có chủ" trong
+// nghiệp vụ và giữ nguyên kiểu Go không phải đổi.
 const leadColumns = `id::text, tree_id, phone_encrypted, phone_hash, phone_masked, alias_name,
-	info, source_code, source_id, status, owner_user_id::text, owner_org_node_id, owner_org_path::text,
+	info, source_code, source_id, status, status_version, no_answer_count, last_counter_at,
+	COALESCE(owner_user_id::text, ''), COALESCE(owner_org_node_id, 0), COALESCE(owner_org_path::text, ''),
 	created_by_user_id::text, version, created_at, updated_at`
 
 // scanLead đọc một dòng theo leadColumns.
@@ -81,7 +87,8 @@ func scanLead(row pgx.Row) (domain.Lead, error) {
 	var l domain.Lead
 	var info []byte
 	err := row.Scan(&l.ID, &l.TreeID, &l.PhoneEncrypted, &l.PhoneHash, &l.PhoneMasked, &l.AliasName,
-		&info, &l.SourceCode, &l.SourceID, &l.Status, &l.OwnerUserID, &l.OwnerOrgNodeID, &l.OwnerOrgPath,
+		&info, &l.SourceCode, &l.SourceID, &l.Status, &l.StatusVersion, &l.NoAnswerCount,
+		&l.LastCounterAt, &l.OwnerUserID, &l.OwnerOrgNodeID, &l.OwnerOrgPath,
 		&l.CreatedByUserID, &l.Version, &l.CreatedAt, &l.UpdatedAt)
 	if err != nil {
 		return domain.Lead{}, err
@@ -165,6 +172,12 @@ func (t *txStore) ListLeads(ctx context.Context, q service.LeadQuery) ([]domain.
 
 // UpdateLead ghi lại các cột có thể sửa khi version trong DB còn bằng expectedVersion.
 // Không dòng nào khớp nghĩa là có người khác đã sửa trước, trả ErrStaleVersion.
+//
+// Cột chủ sở hữu (`owner_*`) cũng được ghi lại vì chuyển nhân sự đi qua cùng hàm này.
+//
+// Chuỗi rỗng ở `OwnerUserID` được ghi thành NULL, vì lead trả về kho số thì không
+// còn chủ sở hữu (migration 0008 cho phép NULL ở ba cột này). `NULLIF` giữ cho
+// câu lệnh không phụ thuộc việc chuỗi rỗng có hợp lệ với kiểu uuid hay không.
 func (t *txStore) UpdateLead(ctx context.Context, l domain.Lead, expectedVersion int) error {
 	info, err := json.Marshal(l.Info)
 	if err != nil {
@@ -173,9 +186,15 @@ func (t *txStore) UpdateLead(ctx context.Context, l domain.Lead, expectedVersion
 	tag, err := t.tx.Exec(ctx,
 		`UPDATE leads
 		 SET alias_name = $3, source_code = $4, status = $5, info = $6::jsonb,
-		     version = $7, updated_at = $8
-		 WHERE id = $1::uuid AND tree_id = $2 AND version = $9`,
+		     status_version = $7, no_answer_count = $8, last_counter_at = $9,
+		     owner_user_id = NULLIF($10, '')::uuid,
+		     owner_org_node_id = NULLIF($11, 0),
+		     owner_org_path = NULLIF($12, '')::text::ltree,
+		     version = $13, updated_at = $14
+		 WHERE id = $1::uuid AND tree_id = $2 AND version = $15`,
 		l.ID, l.TreeID, l.AliasName, l.SourceCode, l.Status, string(info),
+		l.StatusVersion, l.NoAnswerCount, l.LastCounterAt,
+		l.OwnerUserID, l.OwnerOrgNodeID, l.OwnerOrgPath,
 		l.Version, l.UpdatedAt, expectedVersion,
 	)
 	if err != nil {
@@ -195,7 +214,7 @@ func (t *txStore) InsertActivity(ctx context.Context, a domain.Activity) error {
 	}
 	_, err = t.tx.Exec(ctx,
 		`INSERT INTO lead_activities (lead_id, actor_user_id, action, detail, created_at)
-		 VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5)`,
+		 VALUES (NULLIF($1, '')::uuid, $2::uuid, $3, $4::jsonb, $5)`,
 		a.LeadID, a.ActorUserID, a.Action, string(detail), a.CreatedAt,
 	)
 	return mapErr("ghi lịch sử lead", err)

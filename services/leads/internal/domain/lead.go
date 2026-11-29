@@ -32,8 +32,17 @@ type Lead struct {
 	SourceCode     string
 	// SourceID là nguồn cụ thể trong danh mục lead_sources. Nil nghĩa là lead không thuộc nguồn nào
 	// (tạo tay qua API). Động cơ phân bổ dùng trường này để chọn chính sách theo nguồn.
-	SourceID        *int64
-	Status          string
+	SourceID *int64
+	Status   string
+	// StatusVersion tăng mỗi lần đổi trạng thái. Nhờ đó worker SLA không bắn
+	// nhầm cảnh báo cho trạng thái cũ (`yeucau.md` §3.4.A).
+	StatusVersion int
+	// NoAnswerCount là bậc đếm "Không nghe máy" trong chu kỳ sở hữu hiện tại.
+	// Bộ đếm bắt đầu lại khi lead đổi chủ sở hữu (`yeucau.md` §3.4.B).
+	NoAnswerCount int
+	// LastCounterAt là mốc thời gian bấm trạng thái đếm gần nhất trong chu kỳ sở
+	// hữu hiện tại. Dùng để chặn spam theo khoảng cách tối thiểu Admin cấu hình.
+	LastCounterAt   *time.Time
 	OwnerUserID     string
 	OwnerOrgNodeID  int64
 	OwnerOrgPath    string

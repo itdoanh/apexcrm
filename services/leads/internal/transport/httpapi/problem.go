@@ -56,6 +56,12 @@ func classify(err error) (status int, code, title string) {
 		return http.StatusConflict, "SDT_DA_TON_TAI", "Số điện thoại đã tồn tại"
 	case errors.Is(err, domain.ErrStaleVersion):
 		return http.StatusConflict, "PHIEN_BAN_CU", "Dữ liệu đã thay đổi"
+	case errors.Is(err, domain.ErrCounterTooFast):
+		// Bấm trạng thái đếm quá sớm so với khoảng cách tối thiểu Admin cấu hình.
+		return http.StatusConflict, "DEM_QUA_NHANH", "Bấm quá nhanh"
+	case errors.Is(err, domain.ErrCounterExhausted):
+		// Đã đạt trần số lần của trạng thái đếm.
+		return http.StatusConflict, "DEM_DAT_TRAN", "Đã đạt trần số lần"
 	case errors.Is(err, domain.ErrConflict):
 		return http.StatusConflict, "XUNG_DOT_DU_LIEU", "Dữ liệu xung đột"
 	default:

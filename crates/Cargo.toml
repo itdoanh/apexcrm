@@ -4,6 +4,7 @@ members = [
     "apex-domain-rs",
     "apex-routing-rs",
     "apex-pool-rs",
+    "apex-sla-rs",
 ]
 
 [workspace.package]

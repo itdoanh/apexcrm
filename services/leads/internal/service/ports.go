@@ -74,4 +74,17 @@ type Tx interface {
 	GetLeadByPhoneHash(ctx context.Context, treeID int64, phoneHash []byte) (domain.Lead, error)
 	// LockTreeForImport khóa tư vấn theo cây đến hết transaction, để các lô nhập cùng cây chạy tuần tự.
 	LockTreeForImport(ctx context.Context, treeID int64) error
+	// ListStatuses đọc danh mục trạng thái động. Khi includeInactive = false thì bỏ trạng thái đã ẩn.
+	ListStatuses(ctx context.Context, includeInactive bool) ([]domain.Status, error)
+	// GetStatusByCode đọc một trạng thái theo mã. Khi lock = true, dòng bị khóa đến hết transaction.
+	// Không tìm thấy thì trả ErrNotFound.
+	GetStatusByCode(ctx context.Context, code string, lock bool) (domain.Status, error)
+	// InsertStatus ghi trạng thái mới và trả bản ghi đã lưu. Trùng mã thì trả ErrConflict.
+	InsertStatus(ctx context.Context, st domain.Status) (domain.Status, error)
+	// UpdateStatus ghi lại trạng thái sau khi sửa và trả bản ghi đã lưu.
+	UpdateStatus(ctx context.Context, st domain.Status) (domain.Status, error)
+	// InsertOwnershipHistory ghi một dòng lịch sử sở hữu của lead.
+	InsertOwnershipHistory(ctx context.Context, h domain.OwnershipHistory) error
+	// ListOwnershipHistory đọc lịch sử sở hữu của một lead, mới nhất trước.
+	ListOwnershipHistory(ctx context.Context, leadID string) ([]domain.OwnershipHistory, error)
 }

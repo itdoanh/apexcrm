@@ -12,14 +12,26 @@ import (
 
 // Tên topic Kafka và loại sự kiện của Lead. Mọi sự kiện Lead đi qua một topic lifecycle.
 const (
-	TopicLifecycle   = "crm.leads.lifecycle"
+	TopicLifecycle = "crm.leads.lifecycle"
+	// TopicPool là topic sự kiện kho số. Động cơ kho số (`apex-pool-rs`) và động cơ
+	// SLA (`apex-sla-rs`) ghi sự kiện vào cùng bảng `outbox_events` của service Lead,
+	// nên relay của service Lead là nơi duy nhất đẩy các topic này lên broker.
+	TopicPool = "crm.pool.events"
+	// TopicSLA là topic sự kiện của động cơ SLA (thông báo chủ sở hữu, thông báo
+	// quản lý, thu hồi kho, điều chỉnh điểm ẩn).
+	TopicSLA = "crm.sla.triggers"
+
 	EventLeadCreated = "crm.leads.lead_created"
 	EventLeadUpdated = "crm.leads.lead_updated"
 )
 
 // EventTopics trả về mọi topic mà Lead phát ra, để khởi động tạo sẵn.
+//
+// Broker tắt tự tạo topic (`KAFKA_AUTO_CREATE_TOPICS_ENABLE=false`), nên mọi topic
+// có sự kiện ghi vào `outbox_events` đều phải được khai báo ở đây. Thiếu một topic
+// thì sự kiện nằm lại trong outbox mà không bao giờ tới broker.
 func EventTopics() []string {
-	return []string{TopicLifecycle}
+	return []string{TopicLifecycle, TopicPool, TopicSLA}
 }
 
 // OutboxEvent là sự kiện được ghi vào outbox trong cùng transaction với nghiệp vụ.
