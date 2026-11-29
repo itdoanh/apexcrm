@@ -537,6 +537,55 @@ func (s *Service) Reactivate(ctx context.Context, in ReactivateInput) (domain.Us
 	return result, nil
 }
 
+// LoginWithGoogle tìm hồ sơ theo google_sub đã xác minh. Chỉ hồ sơ ACTIVE mới được đăng nhập.
+// Nếu Google chưa gắn với hồ sơ nào, trả ErrNotFound để tầng HTTP trả lời đúng.
+func (s *Service) LoginWithGoogle(ctx context.Context, profile domain.GoogleProfile) (domain.User, error) {
+	if profile.Sub == "" || !profile.EmailVerified {
+		return domain.User{}, fmt.Errorf("đăng nhập Google: %w", domain.ErrInvalidInput)
+	}
+	var user domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		u, err := tx.GetUserByGoogleSub(ctx, profile.Sub)
+		if errors.Is(err, domain.ErrNotFound) {
+			// Không phân biệt "chưa có hồ sơ" với "chưa kích hoạt" để không lộ thông tin tài khoản.
+			return fmt.Errorf("tài khoản Google chưa gắn với hồ sơ đang hoạt động: %w", domain.ErrForbidden)
+		}
+		if err != nil {
+			return err
+		}
+		if u.Status != domain.StatusActive {
+			return fmt.Errorf("tài khoản Google chưa gắn với hồ sơ đang hoạt động: %w", domain.ErrForbidden)
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("đăng nhập Google: %w", err)
+	}
+	return user, nil
+}
+
+// AuthenticateUser đọc người dùng theo ID có trong token và xác nhận hồ sơ vẫn ACTIVE.
+// Được gọi ở mỗi request có xác thực, nên phiên bị thu hồi ngay khi hồ sơ rời trạng thái ACTIVE.
+func (s *Service) AuthenticateUser(ctx context.Context, userID string) (domain.User, error) {
+	var user domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		u, err := tx.GetUser(ctx, userID, false)
+		if err != nil {
+			return err
+		}
+		if u.Status != domain.StatusActive {
+			return fmt.Errorf("tài khoản không còn hoạt động: %w", domain.ErrForbidden)
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("xác thực người dùng: %w", err)
+	}
+	return user, nil
+}
+
 // activate cấp mã nhân viên, chuyển hồ sơ sang ACTIVE và lưu lại. Gọi trong transaction.
 func (s *Service) activate(ctx context.Context, tx Tx, u *domain.User) error {
 	code, err := tx.NextEmployeeCode(ctx)

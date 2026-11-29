@@ -31,6 +31,8 @@ type Tx interface {
 	InsertUser(ctx context.Context, u domain.User) (string, error)
 	// GetUser đọc người dùng. Khi lock = true, dòng bị khóa đến hết transaction.
 	GetUser(ctx context.Context, id string, lock bool) (domain.User, error)
+	// GetUserByGoogleSub đọc người dùng theo google_sub đã xác minh. Không có thì trả ErrNotFound.
+	GetUserByGoogleSub(ctx context.Context, sub string) (domain.User, error)
 	SaveUser(ctx context.Context, u domain.User) error
 	NextEmployeeCode(ctx context.Context) (string, error)
 

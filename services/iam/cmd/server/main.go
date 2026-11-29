@@ -1,5 +1,4 @@
-// Lệnh server IAM: kết nối PostgreSQL, áp dụng migration, phục vụ /healthz và /readyz.
-// Endpoint nghiệp vụ chưa mở vì lớp xác thực (Google OAuth, JWT) chưa hoàn thành.
+// Lệnh server IAM: đọc cấu hình, kết nối PostgreSQL, áp dụng migration, phục vụ API và /healthz, /readyz.
 package main
 
 import (
@@ -13,7 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/apexfintech/crm/services/iam/internal/platform/clock"
+	"github.com/apexfintech/crm/services/iam/internal/platform/config"
 	"github.com/apexfintech/crm/services/iam/internal/platform/db"
+	"github.com/apexfintech/crm/services/iam/internal/repository"
+	"github.com/apexfintech/crm/services/iam/internal/service"
+	"github.com/apexfintech/crm/services/iam/internal/transport/httpapi"
 	"github.com/apexfintech/crm/services/iam/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -27,13 +31,9 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
-	dbURL := os.Getenv("IAM_DATABASE_URL")
-	if dbURL == "" {
-		return errors.New("thiếu biến môi trường IAM_DATABASE_URL")
-	}
-	addr := os.Getenv("IAM_HTTP_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:8081"
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -42,7 +42,7 @@ func run(logger *slog.Logger) error {
 	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	pool, err := pgxpool.New(startCtx, dbURL)
+	pool, err := pgxpool.New(startCtx, cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("tạo pool PostgreSQL: %w", err)
 	}
@@ -56,21 +56,29 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("migration đã áp dụng xong")
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("GET /readyz", readyHandler(pool))
+	clk := clock.System{}
+	svc, err := service.New(repository.NewStore(pool), clk)
+	if err != nil {
+		return fmt.Errorf("khởi tạo use case: %w", err)
+	}
+	tokens, err := httpapi.NewTokenIssuer(cfg.JWTSecret, clk)
+	if err != nil {
+		return fmt.Errorf("khởi tạo bộ phát token: %w", err)
+	}
+	handler, err := httpapi.NewHandler(svc, httpapi.NewGoogleVerifier(cfg.GoogleClientID), tokens, logger)
+	if err != nil {
+		return fmt.Errorf("khởi tạo handler HTTP: %w", err)
+	}
 
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           mux,
+		Addr:              cfg.HTTPAddr,
+		Handler:           httpapi.NewRouter(handler, readyHandler(pool), logger),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("IAM lắng nghe", "addr", addr)
+		logger.Info("IAM lắng nghe", "addr", cfg.HTTPAddr)
 		errCh <- srv.ListenAndServe()
 	}()
 

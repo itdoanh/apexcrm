@@ -138,10 +138,19 @@ func (t *txStore) GetUser(ctx context.Context, id string, lock bool) (domain.Use
 	if lock {
 		query += ` FOR UPDATE`
 	}
+	return t.queryUser(ctx, query, id)
+}
+
+func (t *txStore) GetUserByGoogleSub(ctx context.Context, sub string) (domain.User, error) {
+	return t.queryUser(ctx, `SELECT `+userColumns+` FROM users WHERE google_sub = $1`, sub)
+}
+
+// queryUser đọc một người dùng theo tham số duy nhất (id hoặc google_sub).
+func (t *txStore) queryUser(ctx context.Context, query, arg string) (domain.User, error) {
 	var u domain.User
 	var status string
 	var activated, deactivated, reactivated *time.Time
-	err := t.tx.QueryRow(ctx, query, id).Scan(
+	err := t.tx.QueryRow(ctx, query, arg).Scan(
 		&u.ID, &u.Email, &u.GoogleSub, &u.FullName, &u.EmployeeCode,
 		&u.TreeID, &u.OrgNodeID, &u.OrgPath, &u.Level, &u.LevelCode,
 		&u.DepartmentFunction, &status, &activated, &deactivated, &reactivated,
