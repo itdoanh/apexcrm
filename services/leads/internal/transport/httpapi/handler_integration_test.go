@@ -42,6 +42,7 @@ type fixture struct {
 	t    *testing.T
 	pool *pgxpool.Pool
 	repo *repository.Store
+	svc  *service.Service
 	srv  *httptest.Server
 }
 
@@ -83,9 +84,11 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("dựng handler: %v", err)
 	}
 	ready := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	srv := httptest.NewServer(NewRouter(h, ready, logger))
+	// Truyền kho dữ liệu thật làm nơi ghi nhật ký tầng 1, để test kiểm chứng
+	// được cả hai tầng nhật ký trên cùng một PostgreSQL.
+	srv := httptest.NewServer(NewRouter(h, ready, logger, repo))
 	t.Cleanup(srv.Close)
-	return &fixture{t: t, pool: pool, repo: repo, srv: srv}
+	return &fixture{t: t, pool: pool, repo: repo, svc: svc, srv: srv}
 }
 
 func bytesOf(b byte, n int) []byte {
@@ -118,6 +121,13 @@ func (f *fixture) token(userID string, tree int64, orgPath string, level int, de
 
 func (f *fixture) do(method, path, token string, body any) (int, []byte) {
 	f.t.Helper()
+	status, data := f.doWithHeaders(method, path, token, body, nil)
+	return status, data
+}
+
+// doRaw gọi API với header tuỳ chọn. Dùng cho test kiểm tra header thiết bị.
+func (f *fixture) doWithHeaders(method, path, token string, body any, headers map[string]string) (int, []byte) {
+	f.t.Helper()
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -135,6 +145,9 @@ func (f *fixture) do(method, path, token string, body any) (int, []byte) {
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

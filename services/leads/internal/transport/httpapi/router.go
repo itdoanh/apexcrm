@@ -6,7 +6,10 @@ import (
 )
 
 // NewRouter gắn toàn bộ endpoint Lead. Mọi endpoint nghiệp vụ bắt buộc có Bearer token hợp lệ từ IAM.
-func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger) http.Handler {
+//
+// auditSink là nơi ghi nhật ký tầng 1 (telemetry truy cập). Truyền nil thì bỏ qua
+// tầng 1, nhưng tầng 2 (ghi trong transaction nghiệp vụ) vẫn hoạt động.
+func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger, auditSink AuditSink) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -48,5 +51,8 @@ func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger) http.Han
 	// Webhook không dùng Bearer token: xác thực bằng token đường dẫn và chữ ký HMAC trên body.
 	mux.HandleFunc("POST /api/v1/webhooks/leads/{token}", h.ReceiveWebhook)
 
-	return withRequestID(withAccessLog(logger, withRecovery(logger, mux)))
+	// Thứ tự lớp bọc (ngoài trong cùng): telemetry → mã yêu cầu → nhật ký truy cập
+	// → phục hồi panic. Telemetry nằm ngoài nên nó thấy được mã trạng thái cuối
+	// cùng của request, kể cả khi handler bị panic.
+	return withTelemetry(auditSink, logger, withRequestID(withAccessLog(logger, withRecovery(logger, mux))), auditWriteTimeout)
 }

@@ -77,16 +77,22 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?Thiếu CLICKHOUSE_ADMIN_USER trong .env}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?Thiếu CLICKHOUSE_ADMIN_PASSWORD trong .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      # Mật khẩu của tài khoản chỉ có quyền INSERT cho consumer audit.
+      # Khai báo ở đây để script init đọc được, không ghi mật khẩu vào repo.
+      CLICKHOUSE_AUDIT_WRITER_PASSWORD: ${CLICKHOUSE_AUDIT_WRITER_PASSWORD:?Thiếu CLICKHOUSE_AUDIT_WRITER_PASSWORD trong .env}
     ports:
       - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
+      - ../init/clickhouse:/docker-entrypoint-initdb.d:ro
     ulimits:
       nofile:
         soft: 262144
         hard: 262144
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      # Dùng 127.0.0.1 vì `localhost` có thể phân giải sang IPv6 trong container
+      # còn ClickHouse chỉ lắng nghe trên IPv4, khiến healthcheck báo sai.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 20

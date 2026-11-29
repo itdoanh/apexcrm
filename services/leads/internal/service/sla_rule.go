@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/apexfintech/crm/services/leads/internal/domain"
@@ -167,7 +168,7 @@ func (s *Service) CreateSlaRule(ctx context.Context, actor domain.Actor, in SlaR
 		if e != nil {
 			return e
 		}
-		return tx.InsertActivity(ctx, domain.Activity{
+		if err := tx.InsertActivity(ctx, domain.Activity{
 			LeadID:      "",
 			ActorUserID: actor.UserID,
 			Action:      actionSlaRuleCreate,
@@ -178,7 +179,12 @@ func (s *Service) CreateSlaRule(ctx context.Context, actor domain.Actor, in SlaR
 				"duration":    created.DurationMinutes,
 			},
 			CreatedAt: now,
-		})
+		}); err != nil {
+			return err
+		}
+		return s.emitAudit(ctx, tx, EventAuditSlaRuleCreated, actor, 0,
+			actionSlaRuleCreate, domain.ResourceTypeSlaRule, strconv.FormatInt(created.ID, 10),
+			nil, slaRuleAuditState(created))
 	})
 	if err != nil {
 		return SlaRuleView{}, err
@@ -264,11 +270,12 @@ func (s *Service) UpdateSlaRule(ctx context.Context, actor domain.Actor, id int6
 			return err
 		}
 		rule.UpdatedAt = now
+		before := slaRuleAuditState(rule)
 		updated, err = tx.UpdateSlaRule(ctx, rule)
 		if err != nil {
 			return err
 		}
-		return tx.InsertActivity(ctx, domain.Activity{
+		if err := tx.InsertActivity(ctx, domain.Activity{
 			LeadID:      "",
 			ActorUserID: actor.UserID,
 			Action:      actionSlaRuleUpdate,
@@ -279,12 +286,42 @@ func (s *Service) UpdateSlaRule(ctx context.Context, actor domain.Actor, id int6
 				"duration":    updated.DurationMinutes,
 			},
 			CreatedAt: now,
-		})
+		}); err != nil {
+			return err
+		}
+		return s.emitAudit(ctx, tx, EventAuditSlaRuleUpdated, actor, 0,
+			actionSlaRuleUpdate, domain.ResourceTypeSlaRule, strconv.FormatInt(updated.ID, 10),
+			before, slaRuleAuditState(updated))
 	})
 	if err != nil {
 		return SlaRuleView{}, err
 	}
 	return slaRuleView(updated), nil
+}
+
+// slaRuleAuditState chụp lại trạng thái của một luật SLA.
+func slaRuleAuditState(r domain.SlaRule) map[string]any {
+	counterStep := any(nil)
+	if r.CounterStep != nil {
+		counterStep = *r.CounterStep
+	}
+	hiddenScoreDelta := any(nil)
+	if r.HiddenScoreDelta != nil {
+		hiddenScoreDelta = *r.HiddenScoreDelta
+	}
+	return map[string]any{
+		"id":                  r.ID,
+		"status_code":         r.StatusCode,
+		"counter_step":        counterStep,
+		"duration_minutes":    r.DurationMinutes,
+		"business_hours_only": r.BusinessHoursOnly,
+		"timezone":            r.Timezone,
+		"action_type":         r.ActionType,
+		"return_pool_scope":   r.ReturnPoolScope,
+		"hidden_score_delta":  hiddenScoreDelta,
+		"priority":            r.Priority,
+		"is_active":           r.IsActive,
+	}
 }
 
 // slaRuleView chuyển luật SLA thành DTO trả về.

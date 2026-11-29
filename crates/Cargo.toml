@@ -5,6 +5,7 @@ members = [
     "apex-routing-rs",
     "apex-pool-rs",
     "apex-sla-rs",
+    "apex-audit-rs",
 ]
 
 [workspace.package]

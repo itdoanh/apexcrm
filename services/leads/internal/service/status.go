@@ -159,13 +159,17 @@ func (s *Service) CreateStatus(ctx context.Context, actor domain.Actor, in Statu
 		if e != nil {
 			return e
 		}
-		return tx.InsertActivity(ctx, domain.Activity{
+		if err := tx.InsertActivity(ctx, domain.Activity{
 			LeadID:      "",
 			ActorUserID: actor.UserID,
 			Action:      actionStatusCreate,
 			Detail:      map[string]any{"status_code": created.Code, "status_name": created.Name},
 			CreatedAt:   now,
-		})
+		}); err != nil {
+			return err
+		}
+		return s.emitAudit(ctx, tx, EventAuditStatusCreated, actor, 0,
+			actionStatusCreate, domain.ResourceTypeStatus, created.Code, nil, statusAuditState(created))
 	})
 	if err != nil {
 		return StatusView{}, err
@@ -232,17 +236,22 @@ func (s *Service) UpdateStatus(ctx context.Context, actor domain.Actor, code str
 			return err
 		}
 		st.UpdatedAt = now
+		before := statusAuditState(st)
 		updated, err = tx.UpdateStatus(ctx, st)
 		if err != nil {
 			return err
 		}
-		return tx.InsertActivity(ctx, domain.Activity{
+		if err := tx.InsertActivity(ctx, domain.Activity{
 			LeadID:      "",
 			ActorUserID: actor.UserID,
 			Action:      actionStatusUpdate,
 			Detail:      map[string]any{"status_code": st.Code, "status_name": st.Name},
 			CreatedAt:   now,
-		})
+		}); err != nil {
+			return err
+		}
+		return s.emitAudit(ctx, tx, EventAuditStatusUpdated, actor, 0,
+			actionStatusUpdate, domain.ResourceTypeStatus, updated.Code, before, statusAuditState(updated))
 	})
 	if err != nil {
 		return StatusView{}, err
@@ -287,6 +296,7 @@ func (s *Service) ChangeStatus(ctx context.Context, actor domain.Actor, id strin
 		}
 
 		fromStatus := lead.Status
+		beforeState := leadAuditState(lead)
 		counterStep := 0
 		if status.IsCounterStatus {
 			state := domain.CounterState{
@@ -336,6 +346,10 @@ func (s *Service) ChangeStatus(ctx context.Context, actor domain.Actor, id strin
 			return err
 		}
 		if err := s.emit(ctx, tx, EventLeadUpdated, lead, []string{"status"}); err != nil {
+			return err
+		}
+		if err := s.emitAudit(ctx, tx, EventAuditStatusChanged, actor, lead.TreeID,
+			actionStatusChange, domain.ResourceTypeLead, lead.ID, beforeState, leadAuditState(lead)); err != nil {
 			return err
 		}
 		view = StatusChangeView{
@@ -388,6 +402,26 @@ func (s *Service) GetStatus(ctx context.Context, actor domain.Actor, code string
 		return StatusView{}, err
 	}
 	return statusView(st, 0), nil
+}
+
+// statusAuditState chụp lại trạng thái của một trạng thái trong danh mục.
+func statusAuditState(st domain.Status) map[string]any {
+	maxCounter := any(nil)
+	if st.MaxCounter != nil {
+		maxCounter = *st.MaxCounter
+	}
+	return map[string]any{
+		"code":                 st.Code,
+		"name":                 st.Name,
+		"group":                st.Group,
+		"display_order":        st.DisplayOrder,
+		"display_color":        st.DisplayColor,
+		"is_conversion_status": st.IsConversionStatus,
+		"is_counter_status":    st.IsCounterStatus,
+		"max_counter":          maxCounter,
+		"min_interval_minutes": st.MinIntervalMinutes,
+		"is_active":            st.IsActive,
+	}
 }
 
 // statusView chuyển trạng thái thành DTO trả về, kèm nhãn đếm động.

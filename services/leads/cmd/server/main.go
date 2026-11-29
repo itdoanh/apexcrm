@@ -81,6 +81,15 @@ func run(logger *slog.Logger) error {
 			logger.Error("relay outbox dừng lỗi", "error", err)
 		}
 	}()
+	// Relay nhật ký kiểm toán: đẩy dòng `outbox_audit_events` lên topic
+	// `crm.audit.events` để consumer Rust `apex-audit-rs` ghi vào ClickHouse.
+	auditSource := repository.NewAuditSource(store)
+	go func() {
+		err := relay.Run(ctx, auditSource, kpub.Publish, relay.Config{BatchSize: 500, Interval: time.Second}, logger)
+		if err != nil {
+			logger.Error("relay nhật ký kiểm toán dừng lỗi", "error", err)
+		}
+	}()
 
 	clk := clock.System{}
 	cipher, err := crypto.NewCipher(cfg.PhoneEncKey)
@@ -122,7 +131,7 @@ func run(logger *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(handler, readyHandler(pool, kpub), logger),
+		Handler:           httpapi.NewRouter(handler, readyHandler(pool, kpub), logger, store),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

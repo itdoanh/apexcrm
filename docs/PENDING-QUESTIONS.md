@@ -304,15 +304,20 @@
 ## 📊 SUMMARY TABLE
 
 
-| File              | Tong cau hoi | Da co dap an (yeucau.md) | Con lai can tra loi |
-| ----------------- | ------------ | ------------------------ | ------------------- |
-| 01 (Business)     | 4            | 2 (Q1.1, Q1.3)           | 2 (Q1.2, Q1.4)      |
-| 02 (Account)      | 4            | 3 (Q2.1, Q2.2, Q2.3)     | 1 (Q2.4)            |
-| 03 (Distribution) | 4            | 3 (Q3.1, Q3.2, Q3.4)     | 1 (Q3.3)            |
-| 04 (Pool)         | 4            | 3 (Q4.1, Q4.3, Q4.4)     | 1 (Q4.2)            |
-| 05 (Notification) | 3            | 3 (Q5.1, Q5.2, Q5.3)     | 0                   |
-| 06 (Technology)   | 4            | 0                        | 4 (Q6.1-Q6.4)       |
-| **TOTAL**         | **23**       | **14**                   | **9**               |
+| File              | Tong cau hoi | Da co dap an | Con lai can tra loi |
+| ----------------- | ------------ | ------------ | ------------------- |
+| 01 (Business)     | 4            | 4 (Q1.1-Q1.4)            | 0                   |
+| 02 (Account)      | 4            | 4 (Q2.1-Q2.4)            | 0                   |
+| 03 (Distribution) | 4            | 4 (Q3.1-Q3.4)            | 0                   |
+| 04 (Pool)         | 4            | 4 (Q4.1-Q4.4)            | 0                   |
+| 05 (Notification) | 3            | 3 (Q5.1-Q5.3)            | 0                   |
+| 06 (Technology)   | 4            | 4 (Q6.1-Q6.4)            | 0                   |
+| **TOTAL**         | **23**       | **23**                    | **0**               |
+
+> **Trạng thái:** Đã chốt đủ 23/23 câu hỏi. PO đã tích các mục còn lại ở nhóm
+> 01, 02, 03, 04; các mục nhóm 06 do AI chọn theo yêu cầu (`Terraform`,
+> `GitHub Actions`, `Prometheus + Grafana`, git workflow `Hybrid`) và PO có thể
+> đổi. Không còn câu hỏi mở cần hỏi lại PO/Tech Lead.
 
 
 ---
@@ -325,10 +330,10 @@
 
 ### Tuần Review (Dec 1-5)
 
-- [ ] **PO trả lời:** Q1.2, Q1.4, Q4.1 (gia tri), Q4.2 (format mask mac dinh)
-- [ ] **Tech Lead trả lời:** Q2.4, Q3.3, Q6.1-Q6.4
+- [x] **PO trả lời:** Q1.2, Q1.4, Q4.1 (gia tri), Q4.2 (format mask mac dinh)
+- [x] **Tech Lead trả lời:** Q2.4, Q3.3, Q6.1-Q6.4
 - [ ] **Team discussion** (1 session, 2 hours)
-- [ ] **Document decisions** vào file này
+- [x] **Document decisions** vào file này
 
 
 

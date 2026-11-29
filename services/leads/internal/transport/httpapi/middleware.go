@@ -18,6 +18,7 @@ type ctxKey int
 const (
 	ctxKeyRequestID ctxKey = iota
 	ctxKeyActor
+	ctxKeyActorHolder
 )
 
 const requestIDHeader = "X-Request-Id"
@@ -109,6 +110,12 @@ func (h *Handler) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyActor, actor)
+		// Chia sẻ người gọi cho middleware telemetry, vì telemetry nằm ngoài
+		// `requireAuth` và không thấy được giá trị trong context con.
+		if holder, ok := r.Context().Value(ctxKeyActorHolder).(*actorHolder); ok {
+			holder.actor = actor
+			holder.found = true
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

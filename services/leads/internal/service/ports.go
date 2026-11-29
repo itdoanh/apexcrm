@@ -107,4 +107,10 @@ type Tx interface {
 	InsertSlaRule(ctx context.Context, r domain.SlaRule) (domain.SlaRule, error)
 	// UpdateSlaRule ghi lại luật SLA sau khi sửa.
 	UpdateSlaRule(ctx context.Context, r domain.SlaRule) (domain.SlaRule, error)
+	// InsertAuditEvent ghi một dòng nhật ký kiểm toán vào bảng `outbox_audit_events`.
+	//
+	// Hàm này phải được gọi BÊN TRONG transaction của nghiệp vụ, để nghiệp vụ
+	// thành công là chắc chắn có nhật ký (nguyên tắc Zero-Omission của
+	// `yeucau.md` §4 tầng 2).
+	InsertAuditEvent(ctx context.Context, ev domain.AuditEvent) error
 }

@@ -81,6 +81,7 @@ func (s *Service) TransferLead(ctx context.Context, actor domain.Actor, id strin
 
 		fromUser := lead.OwnerUserID
 		counterAtChange := lead.NoAnswerCount
+		beforeState := leadAuditState(lead)
 
 		// Chu kỳ sở hữu mới bắt đầu nên bộ đếm về 0.
 		lead.NoAnswerCount = 0
@@ -157,6 +158,10 @@ func (s *Service) TransferLead(ctx context.Context, actor domain.Actor, id strin
 		}
 
 		if err := s.emit(ctx, tx, EventLeadUpdated, lead, []string{"owner_user_id"}); err != nil {
+			return err
+		}
+		if err := s.emitAudit(ctx, tx, EventAuditOwnershipTransferred, actor, lead.TreeID,
+			actionTransfer, domain.ResourceTypeLead, lead.ID, beforeState, leadAuditState(lead)); err != nil {
 			return err
 		}
 		view = TransferView{

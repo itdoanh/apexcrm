@@ -268,6 +268,30 @@ func (s *Service) ConvertLead(ctx context.Context, actor domain.Actor, id string
 		if err := s.emitCustomerRevenue(ctx, tx, customer, lead, txID, txType, amount, currency, actor); err != nil {
 			return err
 		}
+		// Nhật ký kiểm toán tầng 2, ghi trong cùng transaction với nghiệp vụ.
+		//
+		// Trạng thái trước là trạng thái lead trước khi chuyển đổi; trạng thái sau
+		// là thông tin khách hàng vừa tạo hoặc liên kết. SĐT chỉ ở dạng đã che.
+		beforeState := leadAuditState(lead)
+		afterState := map[string]any{
+			"lead_id":         lead.ID,
+			"customer_id":     customer.ID,
+			"customer_code":   customer.CustomerCode,
+			"full_name":       customer.FullName,
+			"phone_masked":    customer.PhoneMasked,
+			"tx_type":         txType,
+			"amount":          amount,
+			"currency":        currency,
+			"linked":          linked,
+			"transaction_id":  txID,
+			"marketing_owner": customer.MarketingOwnerID,
+			"total_revenue":   customer.TotalCourseRevenue,
+			"total_margin":    customer.TotalMarginDeposited,
+		}
+		if err := s.emitAudit(ctx, tx, EventAuditLeadConverted, actor, lead.TreeID,
+			actionConvertLead, domain.ResourceTypeCustomer, customer.ID, beforeState, afterState); err != nil {
+			return err
+		}
 		view = ConvertLeadView{
 			Customer:      customerView(customer, ""),
 			LeadID:        lead.ID,

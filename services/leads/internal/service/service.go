@@ -147,7 +147,11 @@ func (s *Service) CreateLead(ctx context.Context, actor domain.Actor, in CreateI
 		}); err != nil {
 			return err
 		}
-		return s.emit(ctx, tx, EventLeadCreated, lead, nil)
+		if err := s.emit(ctx, tx, EventLeadCreated, lead, nil); err != nil {
+			return err
+		}
+		return s.emitAudit(ctx, tx, EventAuditLeadCreated, actor, lead.TreeID,
+			actionCreate, domain.ResourceTypeLead, lead.ID, nil, leadAuditState(lead))
 	})
 	if err != nil {
 		return LeadView{}, err
@@ -273,6 +277,7 @@ func (s *Service) UpdateLead(ctx context.Context, actor domain.Actor, id string,
 			updated = lead
 			return nil
 		}
+		before := leadAuditState(lead)
 		expected := lead.Version
 		lead.Version++
 		lead.UpdatedAt = now
@@ -289,6 +294,10 @@ func (s *Service) UpdateLead(ctx context.Context, actor domain.Actor, id string,
 			return err
 		}
 		if err := s.emit(ctx, tx, EventLeadUpdated, lead, changed); err != nil {
+			return err
+		}
+		if err := s.emitAudit(ctx, tx, EventAuditLeadUpdated, actor, lead.TreeID,
+			actionUpdate, domain.ResourceTypeLead, lead.ID, before, leadAuditState(lead)); err != nil {
 			return err
 		}
 		updated = lead

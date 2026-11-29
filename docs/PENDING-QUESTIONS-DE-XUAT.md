@@ -1,6 +1,18 @@
 # ĐỀ XUẤT ĐÁP ÁN CHO 9 CÂU HỎI CÒN MỞ
 
-**Trạng thái:** Đề xuất của AI agent, chưa phải quyết định chính thức.
+**Trạng thái:** Đã xử lý xong. Toàn bộ 23/23 câu hỏi đã được chốt và ghi vào
+`docs/PENDING-QUESTIONS.md` (mục "✅ ĐÃ QUYẾT"). File này chỉ giữ lại lịch sử
+đề xuất, không còn là nguồn quyết định.
+
+**Lưu ý:** Ba đề xuất dưới đây bị PO/Tech Lead chọn **khác** so với đề xuất
+ban đầu, nên phải theo quyết định trong `docs/PENDING-QUESTIONS.md`:
+
+| Câu hỏi | Đề xuất ban đầu | Quyết định cuối |
+|---|---|---|
+| Q2.4 IP Allowlist Admin | B. Linh hoạt, tùy công ty | **C. Optional, tương lai implement** |
+| Q4.2 Định dạng SĐT ẩn | A. `098****412` | **D. `*****` ẩn hết** (vẫn phải cấu hình được) |
+| Q6.3 Quản lý mã nguồn | A. Mono-repo | **C. Hybrid: lõi dùng chung, dịch vụ tách riêng** |
+
 **Nguồn:** `docs/PENDING-QUESTIONS.md` (v1.1, 28/11/2026).
 **Cách dùng:** PO hoặc Tech Lead xác nhận từng dòng. Khi xác nhận, chuyển câu đó sang mục "ĐÃ QUYẾT" trong `docs/PENDING-QUESTIONS.md`.
 
