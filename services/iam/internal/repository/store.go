@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/apexfintech/crm/services/iam/internal/domain"
+	"github.com/apexfintech/crm/services/iam/internal/platform/relay"
 	"github.com/apexfintech/crm/services/iam/internal/service"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -252,6 +253,78 @@ func (t *txStore) ConsumeInvite(ctx context.Context, token string, now time.Time
 		link.MaxUses = &v
 	}
 	return link, nil
+}
+
+// InsertOutbox ghi một sự kiện vào outbox_events trong cùng transaction với nghiệp vụ.
+func (t *txStore) InsertOutbox(ctx context.Context, ev service.OutboxEvent) error {
+	_, err := t.tx.Exec(ctx,
+		`INSERT INTO outbox_events (event_id, event_type, topic, partition_key, payload)
+		 VALUES ($1::uuid, $2, $2, $3, $4::jsonb)`,
+		ev.EventID, ev.Topic, ev.PartitionKey, string(ev.Payload),
+	)
+	return mapErr("ghi outbox", err)
+}
+
+// ProcessBatch lấy tối đa limit sự kiện chưa gửi, gửi qua publish rồi cập nhật trạng thái.
+// Toàn bộ thao tác nằm trong một transaction: FOR UPDATE SKIP LOCKED cho phép nhiều relay chạy song song
+// mà không gửi trùng. Sự kiện thất bại tăng attempts và ghi last_error, sẽ được thử lại ở lô sau.
+func (s *Store) ProcessBatch(ctx context.Context, limit int, publish relay.PublishFunc) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("mở transaction outbox: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx,
+		`SELECT id, topic, partition_key, payload FROM outbox_events
+		 WHERE published_at IS NULL
+		 ORDER BY id
+		 LIMIT $1
+		 FOR UPDATE SKIP LOCKED`, limit)
+	if err != nil {
+		return 0, fmt.Errorf("đọc outbox: %w", err)
+	}
+	var batch []relay.Record
+	for rows.Next() {
+		var r relay.Record
+		if err := rows.Scan(&r.ID, &r.Topic, &r.PartitionKey, &r.Payload); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("quét dòng outbox: %w", err)
+		}
+		batch = append(batch, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("duyệt outbox: %w", err)
+	}
+	rows.Close()
+	if len(batch) == 0 {
+		return 0, nil
+	}
+
+	failed, err := publish(ctx, batch)
+	if err != nil {
+		return 0, fmt.Errorf("gửi lô outbox: %w", err)
+	}
+
+	for _, r := range batch {
+		if perr, bad := failed[r.ID]; bad {
+			_, err = tx.Exec(ctx,
+				`UPDATE outbox_events SET attempts = attempts + 1, last_error = $2 WHERE id = $1`,
+				r.ID, perr.Error())
+		} else {
+			_, err = tx.Exec(ctx,
+				`UPDATE outbox_events SET published_at = NOW(), attempts = attempts + 1, last_error = '' WHERE id = $1`,
+				r.ID)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("cập nhật trạng thái outbox %d: %w", r.ID, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit lô outbox: %w", err)
+	}
+	return len(batch), nil
 }
 
 func (t *txStore) InsertAudit(ctx context.Context, actorID, action, targetID string, detail map[string]any) error {

@@ -15,6 +15,8 @@ import (
 	"github.com/apexfintech/crm/services/iam/internal/platform/clock"
 	"github.com/apexfintech/crm/services/iam/internal/platform/config"
 	"github.com/apexfintech/crm/services/iam/internal/platform/db"
+	"github.com/apexfintech/crm/services/iam/internal/platform/kafka"
+	"github.com/apexfintech/crm/services/iam/internal/platform/relay"
 	"github.com/apexfintech/crm/services/iam/internal/repository"
 	"github.com/apexfintech/crm/services/iam/internal/service"
 	"github.com/apexfintech/crm/services/iam/internal/transport/httpapi"
@@ -56,8 +58,30 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("migration đã áp dụng xong")
 
+	kpub, err := kafka.NewPublisher(cfg.KafkaBrokers)
+	if err != nil {
+		return fmt.Errorf("khởi tạo Kafka: %w", err)
+	}
+	defer kpub.Close()
+	if err := kpub.Ping(startCtx); err != nil {
+		return err
+	}
+	// Ba topic IAM, 3 phân vùng, 1 bản sao vì môi trường phát triển chỉ có một broker.
+	if err := kpub.EnsureTopics(startCtx, service.EventTopics(), 3, 1); err != nil {
+		return fmt.Errorf("tạo topic Kafka: %w", err)
+	}
+	logger.Info("Kafka đã sẵn sàng", "brokers", cfg.KafkaBrokers)
+
+	store := repository.NewStore(pool)
+	go func() {
+		err := relay.Run(ctx, store, kpub.Publish, relay.Config{BatchSize: 100, Interval: time.Second}, logger)
+		if err != nil {
+			logger.Error("relay outbox dừng lỗi", "error", err)
+		}
+	}()
+
 	clk := clock.System{}
-	svc, err := service.New(repository.NewStore(pool), clk)
+	svc, err := service.New(store, clk)
 	if err != nil {
 		return fmt.Errorf("khởi tạo use case: %w", err)
 	}
@@ -72,7 +96,7 @@ func run(logger *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(handler, readyHandler(pool), logger),
+		Handler:           httpapi.NewRouter(handler, readyHandler(pool, kpub), logger),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -98,12 +122,16 @@ func run(logger *slog.Logger) error {
 	return nil
 }
 
-func readyHandler(pool *pgxpool.Pool) http.HandlerFunc {
+func readyHandler(pool *pgxpool.Pool, kpub *kafka.Publisher) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if err := pool.Ping(ctx); err != nil {
 			http.Error(w, "PostgreSQL chưa sẵn sàng", http.StatusServiceUnavailable)
+			return
+		}
+		if err := kpub.Ping(ctx); err != nil {
+			http.Error(w, "Kafka chưa sẵn sàng", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusOK)

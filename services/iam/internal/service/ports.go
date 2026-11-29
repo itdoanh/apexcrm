@@ -42,4 +42,7 @@ type Tx interface {
 
 	// InsertAudit ghi nhật ký kiểm toán. actorID rỗng nghĩa là không có người thực hiện.
 	InsertAudit(ctx context.Context, actorID, action, targetID string, detail map[string]any) error
+
+	// InsertOutbox ghi sự kiện vào outbox trong cùng transaction với nghiệp vụ (Transactional Outbox).
+	InsertOutbox(ctx context.Context, ev OutboxEvent) error
 }

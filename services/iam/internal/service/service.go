@@ -110,6 +110,15 @@ func (s *Service) ProvisionTree(ctx context.Context, in ProvisionTreeInput) (dom
 		if err := s.activate(ctx, tx, &u); err != nil {
 			return err
 		}
+		if err := s.emit(ctx, tx, TopicOrgNodeCreated, t.ID, map[string]any{
+			"tree_id":     t.ID,
+			"org_node_id": node.ID,
+			"org_path":    node.OrgPath,
+			"node_name":   node.NodeName,
+			"department":  node.DepartmentFunction,
+		}); err != nil {
+			return err
+		}
 		if err := tx.InsertAudit(ctx, "", "TREE_PROVISIONED", code, map[string]any{"root_user_id": id}); err != nil {
 			return fmt.Errorf("ghi nhật ký: %w", err)
 		}
@@ -163,6 +172,15 @@ func (s *Service) CreateNode(ctx context.Context, treeID int64, path, name, dept
 		}
 		n, err := tx.InsertNode(ctx, treeID, path, name, dept)
 		if err != nil {
+			return err
+		}
+		if err := s.emit(ctx, tx, TopicOrgNodeCreated, treeID, map[string]any{
+			"tree_id":     treeID,
+			"org_node_id": n.ID,
+			"org_path":    n.OrgPath,
+			"node_name":   n.NodeName,
+			"department":  n.DepartmentFunction,
+		}); err != nil {
 			return err
 		}
 		node = n
@@ -454,6 +472,14 @@ func (s *Service) Deactivate(ctx context.Context, in DeactivateInput) (domain.Us
 		if err := tx.SaveUser(ctx, target); err != nil {
 			return fmt.Errorf("lưu hồ sơ: %w", err)
 		}
+		if err := s.emit(ctx, tx, TopicUserDeactivated, target.TreeID, map[string]any{
+			"user_id":       target.ID,
+			"employee_code": target.EmployeeCode,
+			"org_node_id":   target.OrgNodeID,
+			"org_path":      target.OrgPath,
+		}); err != nil {
+			return err
+		}
 		if err := tx.InsertAudit(ctx, actor.ID, "USER_DEACTIVATED", target.ID, map[string]any{
 			"employee_code": target.EmployeeCode,
 		}); err != nil {
@@ -519,6 +545,9 @@ func (s *Service) Reactivate(ctx context.Context, in ReactivateInput) (domain.Us
 		target.ReactivatedAt = s.clock.Now().UTC()
 		if err := tx.SaveUser(ctx, target); err != nil {
 			return fmt.Errorf("lưu hồ sơ: %w", err)
+		}
+		if err := s.emitUserActivated(ctx, tx, target); err != nil {
+			return err
 		}
 		if err := tx.InsertAudit(ctx, actor.ID, "USER_REACTIVATED", target.ID, map[string]any{
 			"employee_code": target.EmployeeCode,
@@ -598,7 +627,19 @@ func (s *Service) activate(ctx context.Context, tx Tx, u *domain.User) error {
 	if err := tx.SaveUser(ctx, *u); err != nil {
 		return fmt.Errorf("kích hoạt hồ sơ: %w", err)
 	}
-	return nil
+	return s.emitUserActivated(ctx, tx, *u)
+}
+
+// emitUserActivated ghi sự kiện crm.iam.user_activated vào outbox.
+func (s *Service) emitUserActivated(ctx context.Context, tx Tx, u domain.User) error {
+	return s.emit(ctx, tx, TopicUserActivated, u.TreeID, map[string]any{
+		"user_id":       u.ID,
+		"employee_code": u.EmployeeCode,
+		"org_node_id":   u.OrgNodeID,
+		"org_path":      u.OrgPath,
+		"level":         u.Level,
+		"department":    u.DepartmentFunction,
+	})
 }
 
 // requireManager tải người thực hiện và kiểm tra họ là cấp quản lý đang hoạt động.
