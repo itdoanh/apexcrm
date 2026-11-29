@@ -1,7 +1,7 @@
 # Hạ tầng phát triển cục bộ. Chỉ chứa dịch vụ đã được chốt trong yeucau.md và docs/06.
 # Chưa có: MinIO (chưa có tag hợp lệ), Envoy, Prometheus/Grafana (chờ quyết định Q6.1).
 # Cổng chỉ bind vào 127.0.0.1 để không lộ ra mạng ngoài.
-name: apexcrm-dev
+name: apexcrm-fintech-dev
 
 services:
   postgres:

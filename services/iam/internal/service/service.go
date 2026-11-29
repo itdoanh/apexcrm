@@ -1,0 +1,451 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/apexfintech/crm/services/iam/internal/domain"
+)
+
+const (
+	// RootPath là nhãn ltree của nút gốc (CEO) trong mỗi cây.
+	RootPath = "t1"
+
+	defaultInviteTTL = 30 * 24 * time.Hour
+	maxInviteTTL     = 90 * 24 * time.Hour
+	tokenBytes       = 12
+)
+
+// Service là use case IAM.
+type Service struct {
+	repo  Repository
+	clock Clock
+}
+
+// New tạo Service. Trả lỗi nếu thiếu phụ thuộc.
+func New(repo Repository, clock Clock) (*Service, error) {
+	if repo == nil || clock == nil {
+		return nil, errors.New("thiếu kho dữ liệu hoặc đồng hồ")
+	}
+	return &Service{repo: repo, clock: clock}, nil
+}
+
+// RootUser là CEO được System Admin tạo khi khởi tạo cây.
+type RootUser struct {
+	Email     string
+	GoogleSub string
+	FullName  string
+}
+
+// ProvisionTreeInput là dữ liệu để System Admin tạo một cây tổ chức mới.
+type ProvisionTreeInput struct {
+	Code string
+	Name string
+	Root RootUser
+}
+
+// InviteInput là dữ liệu để tạo link mời.
+type InviteInput struct {
+	ActorID            string
+	NodeID             int64
+	DepartmentFunction string
+	Level              int
+	TTL                time.Duration
+	MaxUses            *int
+}
+
+// DeptApprovalInput là dữ liệu của bước 1: cấp quản lý duyệt hồ sơ.
+type DeptApprovalInput struct {
+	ActorID          string
+	TargetID         string
+	Level            int
+	ActivateDirectly bool
+}
+
+// ProvisionTree tạo cây, nút gốc và tài khoản CEO ở trạng thái ACTIVE. Cây bắt đầu ở chế độ khởi tạo.
+func (s *Service) ProvisionTree(ctx context.Context, in ProvisionTreeInput) (domain.Tree, domain.User, error) {
+	code := strings.TrimSpace(in.Code)
+	name := strings.TrimSpace(in.Name)
+	email := normalizeEmail(in.Root.Email)
+	if code == "" || len(code) > 50 || name == "" {
+		return domain.Tree{}, domain.User{}, fmt.Errorf("tạo cây: %w", domain.ErrInvalidInput)
+	}
+	if !validEmail(email) || in.Root.GoogleSub == "" {
+		return domain.Tree{}, domain.User{}, fmt.Errorf("tạo CEO: %w", domain.ErrInvalidInput)
+	}
+
+	var tree domain.Tree
+	var root domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		t, err := tx.InsertTree(ctx, code, name, true)
+		if err != nil {
+			return fmt.Errorf("tạo cây tổ chức: %w", err)
+		}
+		node, err := tx.InsertNode(ctx, t.ID, RootPath, "Tổng Giám đốc", domain.DepartmentExecutive)
+		if err != nil {
+			return fmt.Errorf("tạo nút gốc: %w", err)
+		}
+		u := domain.User{
+			Email:              email,
+			GoogleSub:          in.Root.GoogleSub,
+			FullName:           strings.TrimSpace(in.Root.FullName),
+			TreeID:             t.ID,
+			OrgNodeID:          node.ID,
+			OrgPath:            node.OrgPath,
+			Level:              domain.MinLevel,
+			LevelCode:          domain.LevelCode(domain.MinLevel),
+			DepartmentFunction: domain.DepartmentExecutive,
+			Status:             domain.StatusPendingDeptApproval,
+		}
+		id, err := tx.InsertUser(ctx, u)
+		if err != nil {
+			return fmt.Errorf("tạo CEO: %w", err)
+		}
+		u.ID = id
+		if err := s.activate(ctx, tx, &u); err != nil {
+			return err
+		}
+		if err := tx.InsertAudit(ctx, "", "TREE_PROVISIONED", code, map[string]any{"root_user_id": id}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		tree, root = t, u
+		return nil
+	})
+	if err != nil {
+		return domain.Tree{}, domain.User{}, fmt.Errorf("tạo cây %s: %w", code, err)
+	}
+	return tree, root, nil
+}
+
+// GetTree đọc thông tin cây.
+func (s *Service) GetTree(ctx context.Context, id int64) (domain.Tree, error) {
+	var tree domain.Tree
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		t, err := tx.GetTree(ctx, id)
+		if err != nil {
+			return err
+		}
+		tree = t
+		return nil
+	})
+	if err != nil {
+		return domain.Tree{}, fmt.Errorf("đọc cây %d: %w", id, err)
+	}
+	return tree, nil
+}
+
+// CreateNode thêm nút con vào cây. Nút cha phải đã tồn tại trong cùng cây.
+func (s *Service) CreateNode(ctx context.Context, treeID int64, path, name, dept string) (domain.Node, error) {
+	path = strings.TrimSpace(path)
+	name = strings.TrimSpace(name)
+	if !domain.IsValidOrgPath(path) || name == "" || !domain.IsValidDepartment(dept) {
+		return domain.Node{}, fmt.Errorf("tạo nút tổ chức: %w", domain.ErrInvalidInput)
+	}
+	idx := strings.LastIndex(path, ".")
+	if idx < 0 {
+		return domain.Node{}, fmt.Errorf("tạo nút tổ chức: nút không phải gốc phải có nút cha: %w", domain.ErrInvalidInput)
+	}
+	parent := path[:idx]
+
+	var node domain.Node
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		exists, err := tx.NodeExistsByPath(ctx, treeID, parent)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("nút cha %s: %w", parent, domain.ErrNotFound)
+		}
+		n, err := tx.InsertNode(ctx, treeID, path, name, dept)
+		if err != nil {
+			return err
+		}
+		node = n
+		return nil
+	})
+	if err != nil {
+		return domain.Node{}, fmt.Errorf("tạo nút %s: %w", path, err)
+	}
+	return node, nil
+}
+
+// CreateInviteLink tạo link mời cho một nút trong nhánh của người tạo. Người tạo phải là cấp quản lý đang hoạt động.
+func (s *Service) CreateInviteLink(ctx context.Context, in InviteInput) (domain.InviteLink, error) {
+	ttl := in.TTL
+	if ttl == 0 {
+		ttl = defaultInviteTTL
+	}
+	if ttl < 0 || ttl > maxInviteTTL || (in.MaxUses != nil && *in.MaxUses <= 0) {
+		return domain.InviteLink{}, fmt.Errorf("tạo link mời: %w", domain.ErrInvalidInput)
+	}
+	if !domain.IsValidDepartment(in.DepartmentFunction) {
+		return domain.InviteLink{}, fmt.Errorf("tạo link mời: bộ phận không hợp lệ: %w", domain.ErrInvalidInput)
+	}
+
+	token, err := newToken()
+	if err != nil {
+		return domain.InviteLink{}, fmt.Errorf("sinh token link mời: %w", err)
+	}
+
+	var link domain.InviteLink
+	err = s.repo.WithTx(ctx, func(tx Tx) error {
+		actor, err := requireManager(ctx, tx, in.ActorID)
+		if err != nil {
+			return err
+		}
+		node, err := tx.GetNode(ctx, in.NodeID)
+		if err != nil {
+			return err
+		}
+		if node.TreeID != actor.TreeID || !domain.IsAncestorPath(actor.OrgPath, node.OrgPath) {
+			return fmt.Errorf("nút nằm ngoài nhánh quản lý: %w", domain.ErrForbidden)
+		}
+		if !domain.IsValidLevel(in.Level) || in.Level <= actor.Level {
+			return fmt.Errorf("cấp mời phải thấp hơn cấp của người tạo link: %w", domain.ErrInvalidInput)
+		}
+
+		l := domain.InviteLink{
+			Token:              token,
+			CreatedByUserID:    actor.ID,
+			TargetNodeID:       node.ID,
+			DepartmentFunction: in.DepartmentFunction,
+			DefaultLevel:       in.Level,
+			MaxUses:            in.MaxUses,
+			ExpiresAt:          s.clock.Now().UTC().Add(ttl),
+		}
+		if err := tx.InsertInvite(ctx, l, actor.ID, actor.Level); err != nil {
+			return fmt.Errorf("lưu link mời: %w", err)
+		}
+		if err := tx.InsertAudit(ctx, actor.ID, "INVITE_CREATED", node.OrgPath, map[string]any{
+			"level":      in.Level,
+			"department": in.DepartmentFunction,
+		}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		link = l
+		return nil
+	})
+	if err != nil {
+		return domain.InviteLink{}, fmt.Errorf("tạo link mời: %w", err)
+	}
+	return link, nil
+}
+
+// SignupWithInvite tạo tài khoản ở trạng thái chờ duyệt bộ phận khi người dùng đăng ký bằng link mời.
+// Token Google phải được xác minh trước khi gọi hàm này.
+func (s *Service) SignupWithInvite(ctx context.Context, profile domain.GoogleProfile, token string) (domain.User, error) {
+	email := normalizeEmail(profile.Email)
+	if profile.Sub == "" || !validEmail(email) || !profile.EmailVerified || token == "" {
+		return domain.User{}, fmt.Errorf("đăng ký qua link mời: %w", domain.ErrInvalidInput)
+	}
+
+	var user domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		link, err := tx.ConsumeInvite(ctx, token, s.clock.Now().UTC())
+		if err != nil {
+			return err
+		}
+		creator, err := tx.GetUser(ctx, link.CreatedByUserID, false)
+		if err != nil {
+			return err
+		}
+		if creator.Status != domain.StatusActive || !domain.CanManage(creator.Level) {
+			return fmt.Errorf("người tạo link không còn quyền quản lý: %w", domain.ErrInviteUnusable)
+		}
+		node, err := tx.GetNode(ctx, link.TargetNodeID)
+		if err != nil {
+			return err
+		}
+
+		u := domain.User{
+			Email:              email,
+			GoogleSub:          profile.Sub,
+			FullName:           strings.TrimSpace(profile.FullName),
+			TreeID:             node.TreeID,
+			OrgNodeID:          node.ID,
+			OrgPath:            node.OrgPath,
+			Level:              link.DefaultLevel,
+			LevelCode:          domain.LevelCode(link.DefaultLevel),
+			DepartmentFunction: link.DepartmentFunction,
+			Status:             domain.StatusPendingDeptApproval,
+		}
+		id, err := tx.InsertUser(ctx, u)
+		if err != nil {
+			return fmt.Errorf("tạo tài khoản: %w", err)
+		}
+		u.ID = id
+		if err := tx.InsertAudit(ctx, id, "USER_SIGNUP_VIA_INVITE", id, map[string]any{
+			"invite_creator_id": creator.ID,
+		}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("đăng ký qua link mời: %w", err)
+	}
+	return user, nil
+}
+
+// ApproveDeptStep là bước 1: cấp quản lý trong nhánh duyệt hồ sơ và gán cấp bậc.
+// Khi ActivateDirectly = true, chỉ được dùng khi cây đang ở chế độ khởi tạo (bootstrap).
+func (s *Service) ApproveDeptStep(ctx context.Context, in DeptApprovalInput) (domain.User, error) {
+	if !domain.IsValidLevel(in.Level) {
+		return domain.User{}, fmt.Errorf("duyệt bước 1: cấp bậc không hợp lệ: %w", domain.ErrInvalidInput)
+	}
+
+	var result domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		actor, err := requireManager(ctx, tx, in.ActorID)
+		if err != nil {
+			return err
+		}
+		target, err := tx.GetUser(ctx, in.TargetID, true)
+		if err != nil {
+			return err
+		}
+		if target.ID == actor.ID || target.TreeID != actor.TreeID ||
+			!domain.IsAncestorPath(actor.OrgPath, target.OrgPath) {
+			return fmt.Errorf("hồ sơ nằm ngoài nhánh quản lý: %w", domain.ErrForbidden)
+		}
+		if in.Level <= actor.Level {
+			return fmt.Errorf("chỉ được gán cấp thấp hơn cấp của mình: %w", domain.ErrInvalidInput)
+		}
+
+		next := domain.StatusPendingHRApproval
+		if in.ActivateDirectly {
+			next = domain.StatusActive
+		}
+		if err := domain.ValidateTransition(target.Status, next); err != nil {
+			return err
+		}
+
+		tree, err := tx.GetTree(ctx, actor.TreeID)
+		if err != nil {
+			return err
+		}
+		if in.ActivateDirectly && !tree.IsBootstrapMode {
+			return fmt.Errorf("cây đã kết thúc chế độ khởi tạo, phải qua HR: %w", domain.ErrForbidden)
+		}
+
+		target.Level = in.Level
+		target.LevelCode = domain.LevelCode(in.Level)
+		if in.ActivateDirectly {
+			if err := s.activate(ctx, tx, &target); err != nil {
+				return err
+			}
+			if target.DepartmentFunction == domain.DepartmentHR && in.Level <= domain.MaxManagerLevel {
+				if err := tx.SetTreeBootstrap(ctx, tree.ID, false); err != nil {
+					return err
+				}
+			}
+		} else {
+			target.Status = next
+			if err := tx.SaveUser(ctx, target); err != nil {
+				return fmt.Errorf("lưu hồ sơ: %w", err)
+			}
+		}
+
+		if err := tx.InsertAudit(ctx, actor.ID, "USER_STEP1_APPROVED", target.ID, map[string]any{
+			"level":             in.Level,
+			"activate_directly": in.ActivateDirectly,
+			"status":            string(target.Status),
+		}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		result = target
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("duyệt bước 1: %w", err)
+	}
+	return result, nil
+}
+
+// ActivateByHR là bước 2: HR cùng cây kích hoạt hồ sơ đã qua bước 1 và cấp mã nhân viên.
+func (s *Service) ActivateByHR(ctx context.Context, actorID, targetID string) (domain.User, error) {
+	var result domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		actor, err := requireManager(ctx, tx, actorID)
+		if err != nil {
+			return err
+		}
+		if actor.DepartmentFunction != domain.DepartmentHR {
+			return fmt.Errorf("chỉ HR được kích hoạt hồ sơ: %w", domain.ErrForbidden)
+		}
+		target, err := tx.GetUser(ctx, targetID, true)
+		if err != nil {
+			return err
+		}
+		if target.TreeID != actor.TreeID {
+			return fmt.Errorf("hồ sơ thuộc cây khác: %w", domain.ErrForbidden)
+		}
+		if err := domain.ValidateTransition(target.Status, domain.StatusActive); err != nil {
+			return err
+		}
+		if err := s.activate(ctx, tx, &target); err != nil {
+			return err
+		}
+		if err := tx.InsertAudit(ctx, actor.ID, "USER_ACTIVATED_BY_HR", target.ID, map[string]any{
+			"employee_code": target.EmployeeCode,
+		}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		result = target
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("kích hoạt hồ sơ: %w", err)
+	}
+	return result, nil
+}
+
+// activate cấp mã nhân viên, chuyển hồ sơ sang ACTIVE và lưu lại. Gọi trong transaction.
+func (s *Service) activate(ctx context.Context, tx Tx, u *domain.User) error {
+	code, err := tx.NextEmployeeCode(ctx)
+	if err != nil {
+		return fmt.Errorf("cấp mã nhân viên: %w", err)
+	}
+	u.EmployeeCode = code
+	u.Status = domain.StatusActive
+	u.ActivatedAt = s.clock.Now().UTC()
+	if err := tx.SaveUser(ctx, *u); err != nil {
+		return fmt.Errorf("kích hoạt hồ sơ: %w", err)
+	}
+	return nil
+}
+
+// requireManager tải người thực hiện và kiểm tra họ là cấp quản lý đang hoạt động.
+func requireManager(ctx context.Context, tx Tx, actorID string) (domain.User, error) {
+	actor, err := tx.GetUser(ctx, actorID, false)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if actor.Status != domain.StatusActive || !domain.CanManage(actor.Level) {
+		return domain.User{}, fmt.Errorf("người thực hiện không phải cấp quản lý đang hoạt động: %w", domain.ErrForbidden)
+	}
+	return actor, nil
+}
+
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+func validEmail(email string) bool {
+	at := strings.LastIndex(email, "@")
+	return at > 0 && at < len(email)-1
+}
+
+func newToken() (string, error) {
+	b := make([]byte, tokenBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}

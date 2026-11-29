@@ -1,0 +1,243 @@
+// Package repository hiện thực các cổng của service IAM trên PostgreSQL bằng pgx.
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/apexfintech/crm/services/iam/internal/domain"
+	"github.com/apexfintech/crm/services/iam/internal/service"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const pgUniqueViolation = "23505"
+
+// Store là kho dữ liệu IAM trên PostgreSQL.
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// NewStore tạo kho dữ liệu từ connection pool.
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool}
+}
+
+// WithTx chạy fn trong một transaction. Lỗi từ fn sẽ rollback toàn bộ.
+func (s *Store) WithTx(ctx context.Context, fn func(tx service.Tx) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("mở transaction: %w", err)
+	}
+	// Sau khi Commit thành công, Rollback trả lỗi ErrTxClosed và được bỏ qua có chủ đích.
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(&txStore{tx: tx}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit transaction: %w", err)
+	}
+	return nil
+}
+
+type txStore struct {
+	tx pgx.Tx
+}
+
+// mapErr chuyển lỗi PostgreSQL thành lỗi nghiệp vụ.
+func mapErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: %w", op, domain.ErrNotFound)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation {
+		return fmt.Errorf("%s: %w", op, domain.ErrConflict)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+func (t *txStore) InsertTree(ctx context.Context, code, name string, bootstrap bool) (domain.Tree, error) {
+	var tr domain.Tree
+	err := t.tx.QueryRow(ctx,
+		`INSERT INTO org_trees (code, name, is_bootstrap_mode) VALUES ($1, $2, $3)
+		 RETURNING id, code, name, is_bootstrap_mode`,
+		code, name, bootstrap,
+	).Scan(&tr.ID, &tr.Code, &tr.Name, &tr.IsBootstrapMode)
+	return tr, mapErr("thêm cây", err)
+}
+
+func (t *txStore) GetTree(ctx context.Context, id int64) (domain.Tree, error) {
+	var tr domain.Tree
+	err := t.tx.QueryRow(ctx,
+		`SELECT id, code, name, is_bootstrap_mode FROM org_trees WHERE id = $1`, id,
+	).Scan(&tr.ID, &tr.Code, &tr.Name, &tr.IsBootstrapMode)
+	return tr, mapErr("đọc cây", err)
+}
+
+func (t *txStore) SetTreeBootstrap(ctx context.Context, id int64, on bool) error {
+	_, err := t.tx.Exec(ctx, `UPDATE org_trees SET is_bootstrap_mode = $2 WHERE id = $1`, id, on)
+	return mapErr("cập nhật chế độ khởi tạo", err)
+}
+
+func (t *txStore) InsertNode(ctx context.Context, treeID int64, path, name, dept string) (domain.Node, error) {
+	var n domain.Node
+	err := t.tx.QueryRow(ctx,
+		`INSERT INTO org_nodes (tree_id, org_path, node_name, department_function)
+		 VALUES ($1, $2::text::ltree, $3, $4)
+		 RETURNING id, tree_id, org_path::text, node_name, department_function`,
+		treeID, path, name, dept,
+	).Scan(&n.ID, &n.TreeID, &n.OrgPath, &n.NodeName, &n.DepartmentFunction)
+	return n, mapErr("thêm nút tổ chức", err)
+}
+
+func (t *txStore) GetNode(ctx context.Context, id int64) (domain.Node, error) {
+	var n domain.Node
+	err := t.tx.QueryRow(ctx,
+		`SELECT id, tree_id, org_path::text, node_name, department_function FROM org_nodes WHERE id = $1`, id,
+	).Scan(&n.ID, &n.TreeID, &n.OrgPath, &n.NodeName, &n.DepartmentFunction)
+	return n, mapErr("đọc nút tổ chức", err)
+}
+
+func (t *txStore) NodeExistsByPath(ctx context.Context, treeID int64, path string) (bool, error) {
+	var exists bool
+	err := t.tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM org_nodes WHERE tree_id = $1 AND org_path = $2::text::ltree)`,
+		treeID, path,
+	).Scan(&exists)
+	return exists, mapErr("kiểm tra nút cha", err)
+}
+
+func (t *txStore) InsertUser(ctx context.Context, u domain.User) (string, error) {
+	var id string
+	err := t.tx.QueryRow(ctx,
+		`INSERT INTO users (email, google_sub, full_name, tree_id, org_node_id, org_path,
+		                    level, level_code, department_function, status, is_active)
+		 VALUES ($1, $2, $3, $4, $5, $6::text::ltree, $7, $8, $9, $10, $11)
+		 RETURNING id::text`,
+		u.Email, u.GoogleSub, u.FullName, u.TreeID, u.OrgNodeID, u.OrgPath,
+		u.Level, u.LevelCode, u.DepartmentFunction, string(u.Status), u.Status == domain.StatusActive,
+	).Scan(&id)
+	return id, mapErr("thêm người dùng", err)
+}
+
+const userColumns = `id::text, email, COALESCE(google_sub, ''), COALESCE(full_name, ''),
+	COALESCE(employee_code, ''), COALESCE(tree_id, 0), COALESCE(org_node_id, 0),
+	COALESCE(org_path::text, ''), COALESCE(level, 0), COALESCE(level_code, ''),
+	COALESCE(department_function, ''), status, activated_at`
+
+func (t *txStore) GetUser(ctx context.Context, id string, lock bool) (domain.User, error) {
+	query := `SELECT ` + userColumns + ` FROM users WHERE id = $1::uuid`
+	if lock {
+		query += ` FOR UPDATE`
+	}
+	var u domain.User
+	var status string
+	var activated *time.Time
+	err := t.tx.QueryRow(ctx, query, id).Scan(
+		&u.ID, &u.Email, &u.GoogleSub, &u.FullName, &u.EmployeeCode,
+		&u.TreeID, &u.OrgNodeID, &u.OrgPath, &u.Level, &u.LevelCode,
+		&u.DepartmentFunction, &status, &activated,
+	)
+	if err != nil {
+		return u, mapErr("đọc người dùng", err)
+	}
+	u.Status = domain.Status(status)
+	if activated != nil {
+		u.ActivatedAt = *activated
+	}
+	return u, nil
+}
+
+func (t *txStore) SaveUser(ctx context.Context, u domain.User) error {
+	var employeeCode *string
+	if u.EmployeeCode != "" {
+		employeeCode = &u.EmployeeCode
+	}
+	var activatedAt *time.Time
+	if !u.ActivatedAt.IsZero() {
+		activatedAt = &u.ActivatedAt
+	}
+	_, err := t.tx.Exec(ctx,
+		`UPDATE users
+		 SET level = $2, level_code = $3, department_function = $4, status = $5,
+		     is_active = $6, employee_code = $7, activated_at = $8, updated_at = NOW()
+		 WHERE id = $1::uuid`,
+		u.ID, u.Level, u.LevelCode, u.DepartmentFunction, string(u.Status),
+		u.Status == domain.StatusActive, employeeCode, activatedAt,
+	)
+	return mapErr("lưu người dùng", err)
+}
+
+func (t *txStore) NextEmployeeCode(ctx context.Context) (string, error) {
+	var code string
+	err := t.tx.QueryRow(ctx,
+		`SELECT 'APX-' || LPAD(nextval('employee_code_seq')::text, 6, '0')`,
+	).Scan(&code)
+	return code, mapErr("lấy mã nhân viên", err)
+}
+
+func (t *txStore) InsertInvite(ctx context.Context, link domain.InviteLink, createdBy string, createdLevel int) error {
+	var maxUses *int32
+	if link.MaxUses != nil {
+		v := int32(*link.MaxUses)
+		maxUses = &v
+	}
+	_, err := t.tx.Exec(ctx,
+		`INSERT INTO invite_links (token, created_by_user_id, created_by_level, target_org_node_id,
+		                           target_department_function, default_level, max_uses, expires_at)
+		 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8)`,
+		link.Token, createdBy, createdLevel, link.TargetNodeID,
+		link.DepartmentFunction, link.DefaultLevel, maxUses, link.ExpiresAt,
+	)
+	return mapErr("lưu link mời", err)
+}
+
+func (t *txStore) ConsumeInvite(ctx context.Context, token string, now time.Time) (domain.InviteLink, error) {
+	var link domain.InviteLink
+	var maxUses *int32
+	err := t.tx.QueryRow(ctx,
+		`UPDATE invite_links
+		 SET current_uses = current_uses + 1
+		 WHERE token = $1 AND is_active AND expires_at > $2
+		   AND (max_uses IS NULL OR current_uses < max_uses)
+		 RETURNING token, created_by_user_id::text, target_org_node_id,
+		           target_department_function, default_level, max_uses, expires_at`,
+		token, now,
+	).Scan(&link.Token, &link.CreatedByUserID, &link.TargetNodeID,
+		&link.DepartmentFunction, &link.DefaultLevel, &maxUses, &link.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return link, domain.ErrInviteUnusable
+	}
+	if err != nil {
+		return link, mapErr("dùng link mời", err)
+	}
+	if maxUses != nil {
+		v := int(*maxUses)
+		link.MaxUses = &v
+	}
+	return link, nil
+}
+
+func (t *txStore) InsertAudit(ctx context.Context, actorID, action, targetID string, detail map[string]any) error {
+	payload, err := json.Marshal(detail)
+	if err != nil {
+		return fmt.Errorf("mã hóa chi tiết nhật ký: %w", err)
+	}
+	var actor *string
+	if actorID != "" {
+		actor = &actorID
+	}
+	_, err = t.tx.Exec(ctx,
+		`INSERT INTO audit_events (actor_id, action, target_id, detail) VALUES ($1::uuid, $2, $3, $4::jsonb)`,
+		actor, action, targetID, string(payload),
+	)
+	return mapErr("ghi nhật ký kiểm toán", err)
+}
