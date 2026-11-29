@@ -79,3 +79,6 @@
 - MinIO: chưa có image hợp lệ. Cần người dùng chọn nguồn.
 - 9 câu hỏi mở trong `docs/PENDING-QUESTIONS.md` vẫn chưa quyết.
 - Chưa có lệnh bắt đầu code, nên chưa viết code tính năng.
+
+- 10:45: Quyền ghi đã được cấp cho cả hai remote. Đẩy thành công: itdoanh/apexcrm main d2e3dbb; apexfintech/crm main bb02466 (17 file, không có .ai, .cursor, AGENTS.md, PENDING-QUESTIONS*). Thêm PENDING-QUESTIONS*.md vào EXCLUDED_PATHS sau khi phát hiện file bị đẩy nhầm lần đầu.
+- Người dùng yêu cầu bắt đầu code. Chưa bắt đầu: cần chốt phạm vi module đầu tiên, vì 9 câu hỏi còn mở ảnh hưởng thiết kế.
