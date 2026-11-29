@@ -43,13 +43,22 @@ Các lệnh đã chạy trong `services/leads`, với `LEADS_TEST_ADMIN_URL=$IAM
 - `gofmt -l .`: không còn file lệch.
 - `govulncheck ./...`: No vulnerabilities found.
 
+Bổ sung khi commit:
+
+- `golangci-lint run ./...` trong `services/leads`: `0 issues` sau khi sửa lỗi `errcheck` ở `handler_integration_test.go` (đóng `resp.Body` có kiểm tra lỗi).
+- `gitleaks git --staged`: lần đầu báo 1 finding là khóa giả `testSecret` trong `token_test.go`. Đã thêm chú thích `gitleaks:allow` cho đúng dòng đó. Lần quét sau: `no leaks found`.
+- Chuyển 28 file staged từ CRLF sang LF theo skill `09`. Không còn file CRLF, không có BOM.
+- `go test -race -count=1 ./...` trong `services/leads`: đạt. Shell mới chưa có gcc nên phải thêm thư mục `mingw64\bin` của WinLibs vào PATH phiên làm việc, `CGO_ENABLED=1`.
+- Commit `55b3bf6` trên `main` (danh tính `itdoanh`), gồm `services/leads`, `services/iam` (claim cây tổ chức trong token) và nhật ký.
+- Đẩy `main` lên remote `itdoanh`: `4329f3b..55b3bf6`.
+- `python scripts/sync_remotes.py`: tạo commit `public` `19fea7f0e9` (danh tính `apexfintech`), đẩy lên remote `apexfintech` (nhánh `main`). Lần đồng bộ này loại `.ai/`, `.cursor/`, `AGENTS.md`, `docs/PENDING-QUESTIONS.md`.
+
 Chưa kiểm chứng:
 
-- `golangci-lint` và `gitleaks` cho `services/leads` chưa chạy trong phiên này.
 - Chưa kiểm thử relay gửi lại sau khi Kafka khôi phục từ lỗi toàn lô.
 
 ## 6. Việc còn lại và rủi ro
 
-- Chưa có câu hỏi mới đang chờ người dùng. Các câu trong `docs/PENDING-QUESTIONS.md` đã được trả lời ở phiên trước.
+- Không có câu hỏi mới đang chờ người dùng. Các câu trong `docs/PENDING-QUESTIONS.md` đã được trả lời ở phiên trước.
 - Relay chạy với một broker và replication 1. Chưa kiểm chứng với cụm nhiều broker.
-- Cần chạy `golangci-lint` và `gitleaks` cho `services/leads` trước khi commit.
+- Chưa có tích hợp Gateway hay Frontend đọc `services/leads`. Phạm vi `yeucau.md` cho các phân hệ này cần người dùng xác nhận trước khi làm.

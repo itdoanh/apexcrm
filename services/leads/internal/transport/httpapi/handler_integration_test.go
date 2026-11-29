@@ -135,7 +135,7 @@ func (f *fixture) do(method, path, token string, body any) (int, []byte) {
 	if err != nil {
 		f.t.Fatalf("gọi %s %s: %v", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		f.t.Fatalf("đọc phản hồi: %v", err)
