@@ -57,6 +57,11 @@ func (s *Service) emit(ctx context.Context, tx Tx, eventType string, lead domain
 		"phone_masked":   lead.PhoneMasked,
 		"version":        lead.Version,
 	}
+	// Chỉ có lead thuộc một nguồn cụ thể mới mang source_id. Động cơ phân bổ dùng
+	// trường này để chọn chính sách theo nguồn; thiếu thì áp dụng chính sách chung.
+	if lead.SourceID != nil {
+		payload["source_id"] = *lead.SourceID
+	}
 	if changed != nil {
 		payload["changed_fields"] = changed
 	}

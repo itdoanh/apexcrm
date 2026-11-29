@@ -73,7 +73,7 @@ func mapErr(op string, err error) error {
 
 // leadColumns là danh sách cột đọc lead. Thứ tự phải khớp với scanLead.
 const leadColumns = `id::text, tree_id, phone_encrypted, phone_hash, phone_masked, alias_name,
-	info, source_code, status, owner_user_id::text, owner_org_node_id, owner_org_path::text,
+	info, source_code, source_id, status, owner_user_id::text, owner_org_node_id, owner_org_path::text,
 	created_by_user_id::text, version, created_at, updated_at`
 
 // scanLead đọc một dòng theo leadColumns.
@@ -81,7 +81,7 @@ func scanLead(row pgx.Row) (domain.Lead, error) {
 	var l domain.Lead
 	var info []byte
 	err := row.Scan(&l.ID, &l.TreeID, &l.PhoneEncrypted, &l.PhoneHash, &l.PhoneMasked, &l.AliasName,
-		&info, &l.SourceCode, &l.Status, &l.OwnerUserID, &l.OwnerOrgNodeID, &l.OwnerOrgPath,
+		&info, &l.SourceCode, &l.SourceID, &l.Status, &l.OwnerUserID, &l.OwnerOrgNodeID, &l.OwnerOrgPath,
 		&l.CreatedByUserID, &l.Version, &l.CreatedAt, &l.UpdatedAt)
 	if err != nil {
 		return domain.Lead{}, err
@@ -103,12 +103,12 @@ func (t *txStore) InsertLead(ctx context.Context, l domain.Lead) error {
 	}
 	_, err = t.tx.Exec(ctx,
 		`INSERT INTO leads (id, tree_id, phone_encrypted, phone_hash, phone_masked, alias_name, info,
-		                    source_code, status, owner_user_id, owner_org_node_id, owner_org_path,
+		                    source_code, source_id, status, owner_user_id, owner_org_node_id, owner_org_path,
 		                    created_by_user_id, version, created_at, updated_at)
-		 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::uuid, $11, $12::text::ltree,
-		         $13::uuid, $14, $15, $16)`,
+		 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11::uuid, $12, $13::text::ltree,
+		         $14::uuid, $15, $16, $17)`,
 		l.ID, l.TreeID, l.PhoneEncrypted, l.PhoneHash, l.PhoneMasked, l.AliasName, string(info),
-		l.SourceCode, l.Status, l.OwnerUserID, l.OwnerOrgNodeID, l.OwnerOrgPath,
+		l.SourceCode, l.SourceID, l.Status, l.OwnerUserID, l.OwnerOrgNodeID, l.OwnerOrgPath,
 		l.CreatedByUserID, l.Version, l.CreatedAt, l.UpdatedAt,
 	)
 	return mapErr("thêm lead", err)

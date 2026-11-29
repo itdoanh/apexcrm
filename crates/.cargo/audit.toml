@@ -1,0 +1,12 @@
+# Cấu hình cargo-audit cho workspace crates.
+#
+# RUSTSEC-2026-0344: ruzstd 0.8.3 nằm trong samsa 0.1.8 (pin `ruzstd = "^0.8.1"`).
+# samsa là client Kafka thuần Rust, chọn vì CI chạy Windows MSVC không có
+# librdkafka. Bản samsa mới nhất vẫn chưa nâng ruzstd lên 0.9.1.
+#
+# Rủi ro thực tế: ruzstd chỉ được dùng khi broker gửi bản ghi nén zstd.
+# Môi trường dev và production của hệ thống dùng PLAINTEXT và không bật
+# nén zstd trên topic, nên không có đường vào từ dữ liệu bên ngoài.
+# Khi samsa nâng ruzstd, bỏ mục ignore này.
+[advisories]
+ignore = ["RUSTSEC-2026-0344"]

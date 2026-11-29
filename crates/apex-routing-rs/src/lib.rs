@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod consumer;
+pub mod phan_bo;
 pub mod state;
 pub mod store;
 
@@ -34,6 +36,18 @@ pub enum Error {
 
     #[error("cập nhật trạng thái SWRR tranh chấp quá {0} lần, từ chối để tránh chọn sai nút")]
     XungDotCas(usize),
+
+    #[error("không tìm thấy lead {0}")]
+    LeadKhongTonTai(String),
+
+    #[error("lead {lead} đã đổi phiên bản so với {mong_doi}, từ chối ghi đè")]
+    LeadDoiPhienBan { lead: String, mong_doi: i32 },
+
+    #[error("lead {lead} đã đổi chủ sở hữu, từ chối ghi đè")]
+    ChuSoHuuDaDoi { lead: String },
+
+    #[error("không tìm thấy nút {0} trong cây tổ chức")]
+    NutKhongTonTai(i64),
 }
 
 /// Người đang giữ lead và cần chuyển xuống cấp dưới.

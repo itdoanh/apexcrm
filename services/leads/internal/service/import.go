@@ -304,6 +304,7 @@ func (s *Service) processRow(ctx context.Context, tx Tx, actor domain.Actor, bat
 		AliasName:       alias,
 		Info:            info,
 		SourceCode:      sourceCode(batch),
+		SourceID:        batch.SourceID,
 		Status:          domain.StatusDefault,
 		OwnerUserID:     actor.UserID,
 		OwnerOrgNodeID:  actor.OrgNodeID,

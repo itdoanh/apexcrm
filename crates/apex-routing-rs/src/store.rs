@@ -125,8 +125,62 @@ pub async fn load_tree(pool: &PgPool, tree_id: i64) -> Result<TreeSnapshot, Erro
     })
 }
 
+/// Tìm quản lý trực tiếp đang hoạt động của một nút đích.
+///
+/// Trả `None` khi nút chưa gán quản lý, hoặc quản lý đã nghỉ việc (`is_active = FALSE`).
+/// Mã người dùng trả dạng chuỗi UUID để tầng gọi ghi thẳng vào `leads` mà không cần crate `uuid`.
+pub async fn find_direct_manager<'e, E>(executor: E, node_id: i64) -> Result<Option<String>, Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let row: Option<(String,)> = sqlx::query_as(
+        r#"
+        SELECT u.id::text
+        FROM org_nodes n
+        JOIN users u ON u.id = n.manager_user_id
+        WHERE n.id = $1 AND u.is_active = TRUE
+        "#,
+    )
+    .bind(node_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|(id,)| id))
+}
+
+/// Tìm mã nút theo đường dẫn ltree trong một cây.
+pub async fn node_id_by_path<'e, E>(
+    executor: E,
+    tree_id: i64,
+    path: &str,
+) -> Result<Option<i64>, Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM org_nodes WHERE tree_id = $1 AND org_path = $2::text::ltree",
+    )
+    .bind(tree_id)
+    .bind(path)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|(id,)| id))
+}
+
+/// Đường dẫn ltree của một nút.
+pub async fn node_path<'e, E>(executor: E, node_id: i64) -> Result<Option<String>, Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT org_path::text FROM org_nodes WHERE id = $1")
+            .bind(node_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(row.map(|(path,)| path))
+}
+
 /// Cấp của nút theo số đoạn ltree. Đường dẫn quá sâu trả lỗi cấp không hợp lệ.
-fn level_from_path(path: &str) -> Result<Level, Error> {
+pub(crate) fn level_from_path(path: &str) -> Result<Level, Error> {
     let depth = path.split('.').count();
     Level::new(u8::try_from(depth).unwrap_or(u8::MAX)).map_err(Error::from)
 }

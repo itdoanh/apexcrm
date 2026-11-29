@@ -22,14 +22,17 @@ var codePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
 // Lead là một đầu mối khách hàng. Phone chỉ tồn tại dưới dạng mã hóa và chỉ mục HMAC.
 type Lead struct {
-	ID              string
-	TreeID          int64
-	PhoneEncrypted  []byte
-	PhoneHash       []byte
-	PhoneMasked     string
-	AliasName       string
-	Info            map[string]any
-	SourceCode      string
+	ID             string
+	TreeID         int64
+	PhoneEncrypted []byte
+	PhoneHash      []byte
+	PhoneMasked    string
+	AliasName      string
+	Info           map[string]any
+	SourceCode     string
+	// SourceID là nguồn cụ thể trong danh mục lead_sources. Nil nghĩa là lead không thuộc nguồn nào
+	// (tạo tay qua API). Động cơ phân bổ dùng trường này để chọn chính sách theo nguồn.
+	SourceID        *int64
 	Status          string
 	OwnerUserID     string
 	OwnerOrgNodeID  int64
