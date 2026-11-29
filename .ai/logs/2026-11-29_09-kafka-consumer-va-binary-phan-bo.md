@@ -1,7 +1,7 @@
 # NHẬT KÝ PHIÊN 09: CONSUMER KAFKA VÀ BINARY PHÂN BỔ LEAD (MILESTONE 2 - BƯỚC 4)
 
 - Ngày: 2026-11-29
-- Trạng thái: Hoàn tất bước 4 (Kafka consumer + binary). Còn bước 5 (đồng bộ remote).
+- Trạng thái: Hoàn tất bước 4 (Kafka consumer + binary) và bước 5 (đồng bộ remote).
 - Phạm vi: `crates/apex-routing-rs` (consumer, binary, phân bổ), test Kafka, `crates/.cargo/audit.toml`.
 
 ## 1. Yêu cầu của người dùng
@@ -52,7 +52,7 @@ tiến trình khác đã giao), trả `Error::ChuSoHuuDaDoi` và không ghi đè
 | 4 | Test tích hợp Kafka (`tests/kafka_consumer.rs`) | Xong |
 | 5 | Idempotent + thử lại xung đột phiên bản | Xong |
 | 6 | Kiểm chứng: fmt, clippy, cargo test, go test, gitleaks | Xong |
-| 7 | Ghi nhật ký, commit, đồng bộ remote | Đang làm |
+| 7 | Ghi nhật ký, commit, đồng bộ remote | Xong |
 
 ## 4. Nhật ký thực hiện
 
@@ -116,9 +116,14 @@ Chưa kiểm chứng:
 
 | Bước | Nội dung | Trạng thái |
 |---|---|---|
-| 5 | Commit và đồng bộ remote bằng `scripts/sync_remotes.py` | Chưa làm |
+| 5 | Commit và đồng bộ remote bằng `scripts/sync_remotes.py` | Xong |
 | 6 | Server Lead + `apex-distribution` chạy song song, kiểm chứng E2E trên topic thật | Chưa làm |
 | 7 | Benchmark phân bổ lead (điều kiện đo `docs/06`) | Chưa làm |
+
+Đã commit và đồng bộ:
+- Commit `3843127` trên `main`, đứng tên `itdoanh`.
+- Nhánh `public` trên remote `apexfintech`, commit `5b4ce34f`, đứng tên `apexfintech`.
+- Kiểm tra lại cây `public`: không còn `.ai/`, `.cursor/`, `AGENTS.md`, `docs/PENDING-QUESTIONS*.md`.
 
 Rủi ro:
 - `samsa` 0.1.8 chưa dùng được sẵn cho production: consumer group commit offset theo chu kỳ,
