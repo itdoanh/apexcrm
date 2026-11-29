@@ -189,3 +189,14 @@ Các test mới đã chạy và PASS:
   `CustomerRevenueRecorded` trên topic `crm.revenue.events` đã sẵn sàng làm đầu vào.
 - `docs/PENDING-QUESTIONS.md` còn 9 câu chờ PO/Tech Lead trả lời trong tuần review
   (Dec 1-5). Phiên này không tự quyết câu nào.
+
+## 7. Commit và đồng bộ remote
+
+- Commit `4487f8d` trên `main`, đứng tên `itdoanh <157219955+itdoanh@users.noreply.github.com>`.
+  25 file, +2442 / -16 dòng.
+- `git push itdoanh main`: thành công (`c636a87..4487f8d`).
+- `python scripts/sync_remotes.py`: cây lọc 165 file, tạo commit `public` `d18c836`
+  đứng tên `apexfintech <apexfintech@users.noreply.github.com>`, đẩy thành công:
+  - `main:main` lên remote `itdoanh` → `4487f8d`.
+  - `public:main` lên remote `apexfintech` → `d18c836`.
+- `gitleaks git --staged` trước khi commit: không phát hiện rò rỉ.
