@@ -17,6 +17,8 @@ type User struct {
 	DepartmentFunction string
 	Status             Status
 	ActivatedAt        time.Time
+	DeactivatedAt      time.Time
+	ReactivatedAt      time.Time
 }
 
 // Tree là một cây tổ chức độc lập (mỗi CEO là một cây).

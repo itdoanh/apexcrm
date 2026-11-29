@@ -406,6 +406,137 @@ func (s *Service) ActivateByHR(ctx context.Context, actorID, targetID string) (d
 	return result, nil
 }
 
+// DeactivateInput là dữ liệu để HR cho nghỉ việc một nhân viên trong cùng cây.
+type DeactivateInput struct {
+	ActorID  string
+	TargetID string
+}
+
+// ReactivateInput là dữ liệu để tái tuyển dụng (kích hoạt lại) một hồ sơ đã INACTIVE.
+// Mã nhân viên cũ được giữ nguyên. Level, DepartmentFunction và NodeID là vị trí mới;
+// NodeID = 0 nghĩa là giữ nút cũ.
+type ReactivateInput struct {
+	ActorID            string
+	TargetID           string
+	Level              int
+	DepartmentFunction string
+	NodeID             int64
+}
+
+// Deactivate chuyển hồ sơ ACTIVE sang INACTIVE khi nhân viên nghỉ việc. Chỉ HR cùng cây được thực hiện.
+// Mã nhân viên và user_id được giữ nguyên để tái tuyển dụng sau này.
+func (s *Service) Deactivate(ctx context.Context, in DeactivateInput) (domain.User, error) {
+	var result domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		actor, err := requireManager(ctx, tx, in.ActorID)
+		if err != nil {
+			return err
+		}
+		if actor.DepartmentFunction != domain.DepartmentHR {
+			return fmt.Errorf("chỉ HR được cho nghỉ việc: %w", domain.ErrForbidden)
+		}
+		target, err := tx.GetUser(ctx, in.TargetID, true)
+		if err != nil {
+			return err
+		}
+		if target.ID == actor.ID {
+			return fmt.Errorf("HR không được tự cho nghỉ việc: %w", domain.ErrForbidden)
+		}
+		if target.TreeID != actor.TreeID {
+			return fmt.Errorf("hồ sơ thuộc cây khác: %w", domain.ErrForbidden)
+		}
+		if err := domain.ValidateTransition(target.Status, domain.StatusInactive); err != nil {
+			return err
+		}
+
+		target.Status = domain.StatusInactive
+		target.DeactivatedAt = s.clock.Now().UTC()
+		if err := tx.SaveUser(ctx, target); err != nil {
+			return fmt.Errorf("lưu hồ sơ: %w", err)
+		}
+		if err := tx.InsertAudit(ctx, actor.ID, "USER_DEACTIVATED", target.ID, map[string]any{
+			"employee_code": target.EmployeeCode,
+		}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		result = target
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("cho nghỉ việc: %w", err)
+	}
+	return result, nil
+}
+
+// Reactivate chuyển hồ sơ INACTIVE về ACTIVE khi tái tuyển dụng. Giữ nguyên user_id và mã nhân viên.
+// HR cùng cây hoặc cấp quản lý là tổ tiên của hồ sơ được thực hiện.
+// Cấp quản lý (không phải HR) chỉ được gán cấp thấp hơn cấp của mình và nút trong nhánh của mình.
+func (s *Service) Reactivate(ctx context.Context, in ReactivateInput) (domain.User, error) {
+	if !domain.IsValidLevel(in.Level) || !domain.IsValidDepartment(in.DepartmentFunction) {
+		return domain.User{}, fmt.Errorf("tái tuyển dụng: %w", domain.ErrInvalidInput)
+	}
+
+	var result domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		actor, err := requireManager(ctx, tx, in.ActorID)
+		if err != nil {
+			return err
+		}
+		target, err := tx.GetUser(ctx, in.TargetID, true)
+		if err != nil {
+			return err
+		}
+		if target.TreeID != actor.TreeID {
+			return fmt.Errorf("hồ sơ thuộc cây khác: %w", domain.ErrForbidden)
+		}
+		isHR := actor.DepartmentFunction == domain.DepartmentHR
+		if !isHR && !domain.IsAncestorPath(actor.OrgPath, target.OrgPath) {
+			return fmt.Errorf("hồ sơ nằm ngoài nhánh quản lý: %w", domain.ErrForbidden)
+		}
+		if !isHR && in.Level <= actor.Level {
+			return fmt.Errorf("chỉ được gán cấp thấp hơn cấp của mình: %w", domain.ErrInvalidInput)
+		}
+		if err := domain.ValidateTransition(target.Status, domain.StatusActive); err != nil {
+			return err
+		}
+
+		if in.NodeID != 0 && in.NodeID != target.OrgNodeID {
+			node, err := tx.GetNode(ctx, in.NodeID)
+			if err != nil {
+				return err
+			}
+			if node.TreeID != actor.TreeID || (!isHR && !domain.IsAncestorPath(actor.OrgPath, node.OrgPath)) {
+				return fmt.Errorf("nút nằm ngoài nhánh quản lý: %w", domain.ErrForbidden)
+			}
+			target.OrgNodeID = node.ID
+			target.OrgPath = node.OrgPath
+		}
+
+		target.Level = in.Level
+		target.LevelCode = domain.LevelCode(in.Level)
+		target.DepartmentFunction = in.DepartmentFunction
+		target.Status = domain.StatusActive
+		target.ReactivatedAt = s.clock.Now().UTC()
+		if err := tx.SaveUser(ctx, target); err != nil {
+			return fmt.Errorf("lưu hồ sơ: %w", err)
+		}
+		if err := tx.InsertAudit(ctx, actor.ID, "USER_REACTIVATED", target.ID, map[string]any{
+			"employee_code": target.EmployeeCode,
+			"level":         in.Level,
+			"department":    in.DepartmentFunction,
+			"node_path":     target.OrgPath,
+		}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		result = target
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("tái tuyển dụng: %w", err)
+	}
+	return result, nil
+}
+
 // activate cấp mã nhân viên, chuyển hồ sơ sang ACTIVE và lưu lại. Gọi trong transaction.
 func (s *Service) activate(ctx context.Context, tx Tx, u *domain.User) error {
 	code, err := tx.NextEmployeeCode(ctx)

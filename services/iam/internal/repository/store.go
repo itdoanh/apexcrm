@@ -131,7 +131,7 @@ func (t *txStore) InsertUser(ctx context.Context, u domain.User) (string, error)
 const userColumns = `id::text, email, COALESCE(google_sub, ''), COALESCE(full_name, ''),
 	COALESCE(employee_code, ''), COALESCE(tree_id, 0), COALESCE(org_node_id, 0),
 	COALESCE(org_path::text, ''), COALESCE(level, 0), COALESCE(level_code, ''),
-	COALESCE(department_function, ''), status, activated_at`
+	COALESCE(department_function, ''), status, activated_at, deactivated_at, reactivated_at`
 
 func (t *txStore) GetUser(ctx context.Context, id string, lock bool) (domain.User, error) {
 	query := `SELECT ` + userColumns + ` FROM users WHERE id = $1::uuid`
@@ -140,11 +140,11 @@ func (t *txStore) GetUser(ctx context.Context, id string, lock bool) (domain.Use
 	}
 	var u domain.User
 	var status string
-	var activated *time.Time
+	var activated, deactivated, reactivated *time.Time
 	err := t.tx.QueryRow(ctx, query, id).Scan(
 		&u.ID, &u.Email, &u.GoogleSub, &u.FullName, &u.EmployeeCode,
 		&u.TreeID, &u.OrgNodeID, &u.OrgPath, &u.Level, &u.LevelCode,
-		&u.DepartmentFunction, &status, &activated,
+		&u.DepartmentFunction, &status, &activated, &deactivated, &reactivated,
 	)
 	if err != nil {
 		return u, mapErr("đọc người dùng", err)
@@ -152,6 +152,12 @@ func (t *txStore) GetUser(ctx context.Context, id string, lock bool) (domain.Use
 	u.Status = domain.Status(status)
 	if activated != nil {
 		u.ActivatedAt = *activated
+	}
+	if deactivated != nil {
+		u.DeactivatedAt = *deactivated
+	}
+	if reactivated != nil {
+		u.ReactivatedAt = *reactivated
 	}
 	return u, nil
 }
@@ -161,17 +167,30 @@ func (t *txStore) SaveUser(ctx context.Context, u domain.User) error {
 	if u.EmployeeCode != "" {
 		employeeCode = &u.EmployeeCode
 	}
-	var activatedAt *time.Time
+	var activatedAt, deactivatedAt, reactivatedAt *time.Time
 	if !u.ActivatedAt.IsZero() {
 		activatedAt = &u.ActivatedAt
+	}
+	if !u.DeactivatedAt.IsZero() {
+		deactivatedAt = &u.DeactivatedAt
+	}
+	if !u.ReactivatedAt.IsZero() {
+		reactivatedAt = &u.ReactivatedAt
+	}
+	var orgPath *string
+	if u.OrgPath != "" {
+		orgPath = &u.OrgPath
 	}
 	_, err := t.tx.Exec(ctx,
 		`UPDATE users
 		 SET level = $2, level_code = $3, department_function = $4, status = $5,
-		     is_active = $6, employee_code = $7, activated_at = $8, updated_at = NOW()
+		     is_active = $6, employee_code = $7, activated_at = $8,
+		     deactivated_at = $9, reactivated_at = $10,
+		     org_node_id = $11, org_path = $12::text::ltree, updated_at = NOW()
 		 WHERE id = $1::uuid`,
 		u.ID, u.Level, u.LevelCode, u.DepartmentFunction, string(u.Status),
 		u.Status == domain.StatusActive, employeeCode, activatedAt,
+		deactivatedAt, reactivatedAt, u.OrgNodeID, orgPath,
 	)
 	return mapErr("lưu người dùng", err)
 }
