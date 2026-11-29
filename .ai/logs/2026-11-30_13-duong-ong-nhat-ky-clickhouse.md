@@ -222,10 +222,13 @@ Các test mới đã chạy và PASS:
 
 ## 7. Commit và đồng bộ remote
 
-- Commit `feat(audit): hoàn thiện đường ống nhật ký bất biến hai tầng sang ClickHouse`
+- Commit `18c9910` — `feat(audit): hoàn thiện đường ống nhật ký bất biến hai tầng sang ClickHouse`
   trên `main`, đứng tên `itdoanh <157219955+itdoanh@users.noreply.github.com>`.
-- `git push itdoanh main`: thành công.
-- `python scripts/sync_remotes.py`: tạo commit `public` đứng tên
-  `apexfintech <apexfintech@users.noreply.github.com>`, đẩy thành công lên cả hai
-  remote.
-- `gitleaks git --log-opts=--all` trước khi commit: không phát hiện rò rỉ.
+  41 file, +2457 / -39 dòng.
+- `git push itdoanh main`: thành công (`b3e3813..18c9910`).
+- `python scripts/sync_remotes.py`: cây lọc 184 file, tạo commit `public`
+  `482de89` đứng tên `apexfintech <apexfintech@users.noreply.github.com>`, đẩy
+  thành công:
+  - `main:main` lên remote `itdoanh` → `18c9910`.
+  - `public:main` lên remote `apexfintech` → `482de89`.
+- `gitleaks git --staged` trước khi commit: không phát hiện rò rỉ.
