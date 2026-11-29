@@ -44,6 +44,8 @@ func classify(err error) (status int, code, title string) {
 	switch {
 	case errors.Is(err, ErrSessionInvalid):
 		return http.StatusUnauthorized, "PHIEN_KHONG_HOP_LE", "Chưa xác thực"
+	case errors.Is(err, domain.ErrSignature):
+		return http.StatusUnauthorized, "CHU_KY_KHONG_HOP_LE", "Chữ ký không hợp lệ"
 	case errors.Is(err, domain.ErrInvalidInput):
 		return http.StatusBadRequest, "DU_LIEU_KHONG_HOP_LE", "Dữ liệu không hợp lệ"
 	case errors.Is(err, domain.ErrForbidden):

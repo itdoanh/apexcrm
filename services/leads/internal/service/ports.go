@@ -58,4 +58,20 @@ type Tx interface {
 	InsertActivity(ctx context.Context, act domain.Activity) error
 	// InsertOutbox ghi sự kiện vào outbox trong cùng transaction với nghiệp vụ (Transactional Outbox).
 	InsertOutbox(ctx context.Context, ev OutboxEvent) error
+	// InsertLeadSource ghi nguồn webhook mới và trả ID.
+	InsertLeadSource(ctx context.Context, src domain.LeadSource) (int64, error)
+	// GetLeadSourceByToken đọc nguồn đang hoạt động theo webhook token. Không có thì trả ErrNotFound.
+	GetLeadSourceByToken(ctx context.Context, token string) (domain.LeadSource, error)
+	// InsertImportBatch ghi lô nhập và trả ID. Trùng (source_id, idempotency_key) thì trả ErrConflict.
+	InsertImportBatch(ctx context.Context, batch domain.ImportBatch) (int64, error)
+	// GetImportBatchByKey đọc lô đã nhập theo idempotency key của một nguồn.
+	GetImportBatchByKey(ctx context.Context, sourceID int64, key string) (domain.ImportBatch, error)
+	// UpdateImportBatchCounts ghi số dòng theo từng kết quả khi lô đã xử lý xong.
+	UpdateImportBatchCounts(ctx context.Context, batchID int64, created, merged, skipped, failed int) error
+	// InsertImportLog ghi kết quả từng dòng. Không chứa SĐT thô.
+	InsertImportLog(ctx context.Context, log domain.ImportLog) error
+	// GetLeadByPhoneHash đọc lead theo phone_hash trong cây. Không có thì trả ErrNotFound.
+	GetLeadByPhoneHash(ctx context.Context, treeID int64, phoneHash []byte) (domain.Lead, error)
+	// LockTreeForImport khóa tư vấn theo cây đến hết transaction, để các lô nhập cùng cây chạy tuần tự.
+	LockTreeForImport(ctx context.Context, treeID int64) error
 }
