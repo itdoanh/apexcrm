@@ -1,7 +1,7 @@
 # NHẬT KÝ PHIÊN 10: ĐỘNG CƠ KHO SỐ ĐA TẦNG (MILESTONE 3)
 
 - Ngày: 2026-11-29
-- Trạng thái: Hoàn thành Milestone 3 (động cơ kho số đa tầng), chờ commit và đồng bộ remote
+- Trạng thái: Hoàn thành Milestone 3 (động cơ kho số đa tầng), đã commit và đồng bộ remote
 - Phạm vi: `crates/apex-pool-rs` (động cơ kho số), migration kho số cho service Lead, kiểm thử tích hợp.
 
 ## 1. Yêu cầu của người dùng
@@ -174,6 +174,13 @@ Xanh toàn bộ:
 
 Chi tiết Rust: `apex-domain-rs` 13 unit, `apex-pool-rs` 9 unit + 18 tích hợp,
 `apex-routing-rs` 13 unit + 12 tích hợp + 3 Kafka.
+
+## 5.1 Commit và đồng bộ remote
+
+- Commit `aef1216` trên `main`, đứng tên `itdoanh`.
+- Nhánh `public` trên remote `apexfintech`, commit `3b22fc4`, đứng tên `apexfintech`.
+- Kiểm tra lại cây `public`: không có `.ai/`, `.cursor/`, `AGENTS.md`,
+  `docs/PENDING-QUESTIONS*.md`.
 
 ## 6. Việc còn lại và rủi ro
 
