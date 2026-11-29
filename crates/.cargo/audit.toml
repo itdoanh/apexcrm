@@ -7,6 +7,19 @@
 # Rủi ro thực tế: ruzstd chỉ được dùng khi broker gửi bản ghi nén zstd.
 # Môi trường dev và production của hệ thống dùng PLAINTEXT và không bật
 # nén zstd trên topic, nên không có đường vào từ dữ liệu bên ngoài.
-# Khi samsa nâng ruzstd, bỏ mục ignore này.
+#
+# RUSTSEC-2026-0459: libsqlite3-sys 0.30.1 nằm trong `sqlx-sqlite`, là tính năng
+# tuỳ chọn của sqlx. Workspace chỉ bật `postgres` (`default-features = false`),
+# nên `sqlx-sqlite` không nằm trong đồ thị phụ thuộc thực tế.
+# Đã kiểm chứng bằng `cargo tree -i libsqlite3-sys --target all` (không có
+# phụ thuộc nào) và bằng cách dò chuỗi `sqlite3_open` trong binary phát hành
+# `apex-pool.exe` / `apex-distribution.exe` (không có kết quả).
+# Rủi ro thực tế: không có mã SQLite nào được biên dịch vào sản phẩm, không
+# có đường vào từ dữ liệu bên ngoài.
+#
+# Khi samsa nâng ruzstd hoặc sqlx nâng libsqlite3-sys, bỏ mục ignore tương ứng.
 [advisories]
-ignore = ["RUSTSEC-2026-0344"]
+ignore = [
+    "RUSTSEC-2026-0344",
+    "RUSTSEC-2026-0459",
+]

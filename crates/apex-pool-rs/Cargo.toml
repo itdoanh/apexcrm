@@ -1,0 +1,39 @@
+[package]
+name = "apex-pool-rs"
+description = "Động cơ kho số đa tầng: danh sách kho an toàn, nhận số nguyên tử (Milestone 3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+redis.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
+aes-gcm = "0.10"
+tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server", "transport"] }
+tonic-prost = "0.14"
+prost = "0.14"
+base64 = "0.22"
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+prost-build = "0.14"
+protoc-bin-vendored = "3"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio-stream = { workspace = true }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server", "transport"] }
+
+[[bin]]
+name = "apex-pool"
+path = "src/bin/pool.rs"

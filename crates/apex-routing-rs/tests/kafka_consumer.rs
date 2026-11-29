@@ -103,7 +103,9 @@ async fn ap_dung_schema(pool: &PgPool, khoa: &str, dau_hieu: &[&str], sql: &[&st
         .await
         .expect("kiểm tra schema");
         if !da_co {
-            sqlx::raw_sql(cau)
+            // Schema lấy từ file migration qua `include_str!` nên là hằng số tĩnh
+            // đã được kiểm soát, không chứa dữ liệu người dùng.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(*cau))
                 .execute(&mut *tx)
                 .await
                 .unwrap_or_else(|e| panic!("áp dụng schema {ten}: {e}"));
@@ -303,8 +305,22 @@ async fn gui_su_kien(topic: &str, partition: i32, key: &str, value: Vec<u8>) {
 }
 
 /// Chờ đến khi lead đổi chủ sở hữu, hoặc hết thời gian chờ.
-async fn cho_den_khi_doi_chu_so_huu(leads: &PgPool, lead_id: &str, quan_ly: &str) -> bool {
+///
+/// Nếu tiến trình consumer chết sớm (lỗi Kafka, topic chưa sẵn sàng), hàm trả
+/// về ngay kèm lý do để test báo đúng nguyên nhân thay vì chờ hết thời gian.
+async fn cho_den_khi_doi_chu_so_huu(
+    leads: &PgPool,
+    lead_id: &str,
+    quan_ly: &str,
+    tac_vu: &mut tokio::task::JoinHandle<Result<(), apex_routing_rs::consumer::Error>>,
+) -> bool {
     for _ in 0..120 {
+        if tac_vu.is_finished() {
+            let ket_qua = tac_vu
+                .await
+                .expect("tiến trình consumer không được huỷ đột ngột");
+            panic!("consumer đã dừng trước khi xử lý xong: {ket_qua:?}");
+        }
         let owner: String =
             sqlx::query_scalar("SELECT owner_user_id::text FROM leads WHERE id = $1::uuid")
                 .bind(lead_id)
@@ -320,6 +336,10 @@ async fn cho_den_khi_doi_chu_so_huu(leads: &PgPool, lead_id: &str, quan_ly: &str
 }
 
 /// Tạo topic kiểm thử. Topic đã tồn tại thì không báo lỗi.
+///
+/// Sau khi tạo xong phải chờ topic có leader. Broker chọn leader chậm hơn lệnh
+/// tạo topic, nên nếu gửi sự kiện ngay thì lệnh đọc metadata của client sẽ báo
+/// `UnknownTopicOrPartition` và test chết không rõ nguyên nhân.
 async fn tao_topic(topic: &str, so_phan_vung: i32) {
     let conn = TcpConnection::new_(dia_chi())
         .await
@@ -331,6 +351,49 @@ async fn tao_topic(topic: &str, so_phan_vung: i32) {
         Ok(_) => {}
         Err(samsa::prelude::Error::KafkaError(samsa::prelude::KafkaCode::TopicAlreadyExists)) => {}
         Err(err) => panic!("tạo topic {topic} lỗi: {err:?}"),
+    }
+    cho_topic_san_sang(topic).await;
+}
+
+/// Chờ tới khi broker báo topic có leader, tức là topic đã sẵn sàng nhận và đọc.
+async fn cho_topic_san_sang(topic: &str) {
+    for _ in 0..60 {
+        let metadata = samsa::prelude::ClusterMetadata::<TcpConnection>::new(
+            dia_chi(),
+            1,
+            "apex-test".to_owned(),
+            vec![topic.to_owned()],
+        )
+        .await;
+        if let Ok(metadata) = metadata {
+            let co_leader = metadata
+                .get_topic_partition_by_id(topic, 0)
+                .is_some_and(|p| p.leader_id >= 0);
+            if co_leader {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("topic {topic} chưa có leader sau 30 giây");
+}
+
+/// Xoá topic kiểm thử sau khi test xong.
+///
+/// Không xoá thì mỗi lần chạy test để lại một topic trên broker, làm broker đầy
+/// rác và làm các lần chạy sau chậm hơn. Lỗi xoá không làm test fail vì dữ liệu
+/// rác trên broker không ảnh hưởng kết quả kiểm thử.
+async fn xoa_topic(topic: &str) {
+    let conn = match TcpConnection::new_(dia_chi()).await {
+        Ok(conn) => conn,
+        Err(err) => {
+            eprintln!("không xoá được topic {topic}: {err:?}");
+            return;
+        }
+    };
+    let ket_qua = samsa::prelude::delete_topics(conn, 1, "apex-test", vec![topic]).await;
+    if let Err(err) = ket_qua {
+        eprintln!("không xoá được topic {topic}: {err:?}");
     }
 }
 
@@ -382,7 +445,7 @@ async fn su_kien_lead_moi_tren_kafka_phan_bo_lead_thanh_cong() {
         topic: topic.clone(),
         so_phan_vung: 1,
     };
-    let tac_vu = bat_dau_consumer(cfg, iam.clone(), leads.clone(), valkey.clone());
+    let mut tac_vu = bat_dau_consumer(cfg, iam.clone(), leads.clone(), valkey.clone());
 
     // Chờ consumer vào nhóm rồi gửi sự kiện.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -394,7 +457,7 @@ async fn su_kien_lead_moi_tren_kafka_phan_bo_lead_thanh_cong() {
     )
     .await;
 
-    let doi_chu_so_huu = cho_den_khi_doi_chu_so_huu(&leads, &lead_id, &quan_ly).await;
+    let doi_chu_so_huu = cho_den_khi_doi_chu_so_huu(&leads, &lead_id, &quan_ly, &mut tac_vu).await;
     tac_vu.abort();
     assert!(
         doi_chu_so_huu,
@@ -428,6 +491,8 @@ async fn su_kien_lead_moi_tren_kafka_phan_bo_lead_thanh_cong() {
     .await
     .expect("đếm outbox");
     assert_eq!(outbox, 1, "phải ghi sự kiện distributed vào outbox");
+
+    xoa_topic(&topic).await;
 }
 
 /// Kịch bản: Kafka giao lại cùng một sự kiện thì lead không bị ghi đè lần hai.
@@ -467,14 +532,14 @@ async fn su_kien_giao_lai_khong_ghi_de_lead() {
         topic: topic.clone(),
         so_phan_vung: 1,
     };
-    let tac_vu = bat_dau_consumer(cfg, iam.clone(), leads.clone(), valkey.clone());
+    let mut tac_vu = bat_dau_consumer(cfg, iam.clone(), leads.clone(), valkey.clone());
 
     tokio::time::sleep(Duration::from_secs(3)).await;
     let su_kien = phong_bi_lead_moi(&lead_id, nguon_chinh_sach);
     gui_su_kien(&topic, 0, &lead_id, su_kien.clone()).await;
 
     assert!(
-        cho_den_khi_doi_chu_so_huu(&leads, &lead_id, &quan_ly).await,
+        cho_den_khi_doi_chu_so_huu(&leads, &lead_id, &quan_ly, &mut tac_vu).await,
         "consumer phải giao lead cho quản lý trực tiếp của nút đích"
     );
 
@@ -510,6 +575,8 @@ async fn su_kien_giao_lai_khong_ghi_de_lead() {
     .await
     .expect("đếm outbox");
     assert_eq!(outbox, 1, "chỉ ghi một sự kiện distributed vào outbox");
+
+    xoa_topic(&topic).await;
 }
 
 /// Kịch bản: sự kiện không phải lead mới thì consumer bỏ qua, lead không đổi chủ sở hữu.
@@ -559,6 +626,8 @@ async fn su_kien_khong_phai_lead_moi_bi_bo_qua() {
             .expect("đọc lead");
     assert_eq!(owner, chu_so_huu, "lead không được đổi chủ sở hữu");
     assert_eq!(version, 1, "lead không được ghi");
+
+    xoa_topic(&topic).await;
 }
 
 async fn ket_noi_db() -> PgPool {

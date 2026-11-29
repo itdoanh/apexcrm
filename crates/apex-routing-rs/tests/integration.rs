@@ -8,6 +8,7 @@
 //! Schema `org_nodes` lấy từ migration IAM thật, không tự viết lại.
 //! Schema lead lấy từ migration Leads service.
 
+use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +17,7 @@ use apex_routing_rs::phan_bo::{KetQuaPhanBo, phan_bo_lead};
 use apex_routing_rs::{Actor, Decision, Error, route};
 use redis::aio::MultiplexedConnection;
 use sqlx::PgPool;
+use sqlx::postgres::PgConnectOptions;
 
 const IAM_SCHEMA: &str = include_str!("../../../services/iam/migrations/0001_init_schema.sql");
 const IAM_SCHEMA_0002: &str =
@@ -36,6 +38,44 @@ fn lv(v: u8) -> Level {
     Level::new(v).expect("cấp kiểm thử hợp lệ")
 }
 
+/// Đánh dấu pool của DB Lead bằng một tên ứng dụng riêng cho từng test.
+///
+/// Hai test kiểm thử khóa dòng lead đều chạy `UPDATE leads` và bị chặn cùng lúc.
+/// Nếu test này dò trạng thái chờ khóa mà không lọc theo tên ứng dụng, nó có thể thấy
+/// truy vấn bị chặn của test khác rồi tưởng rằng tiến trình của mình đã bị chặn.
+/// `application_name` giúp mỗi test chỉ nhìn thấy phiên của chính nó.
+fn ten_ung_dung_leads(ten_test: &str) -> String {
+    format!("routing-test-{ten_test}")
+}
+
+/// Chờ đến khi có phiên của chính test này bị chặn ở `UPDATE leads`.
+///
+/// Trả `true` nếu đã thấy phiên đang chờ khóa.
+///
+/// Vì sao phải lọc theo `application_name`: hai test kiểm thử khóa dòng lead chạy
+/// song song trong cùng database. Nếu chỉ lọc theo `datname` và mẫu câu lệnh thì
+/// test này có thể thấy truy vấn bị chặn của test kia, tưởng rằng tiến trình của
+/// mình đã bị chặn, rồi nhả khóa sớm và kiểm chứng sai.
+async fn cho_doi_phien_bi_chan(leads: &PgPool, ten_test: &str) -> bool {
+    for _ in 0..400 {
+        let dang_cho: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE leads%'
+               AND datname = current_database()
+               AND application_name = $1",
+        )
+        .bind(ten_ung_dung_leads(ten_test))
+        .fetch_one(leads)
+        .await
+        .expect("kiểm tra khóa đang chờ");
+        if dang_cho > 0 {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    false
+}
+
 /// Kết nối DB kiểm thử routing, áp dụng schema IAM và phân bổ.
 async fn ket_noi_db() -> PgPool {
     let url =
@@ -48,9 +88,15 @@ async fn ket_noi_db() -> PgPool {
 }
 
 /// Kết nối DB kiểm thử leads, áp dụng schema Leads.
-async fn ket_noi_db_leads() -> PgPool {
+///
+/// `ten_test` dùng để đặt `application_name` cho mọi kết nối trong pool, nhờ vậy các
+/// test kiểm thử khóa dòng không bắt nhầm truy vấn bị chặn của nhau.
+async fn ket_noi_db_leads(ten_test: &str) -> PgPool {
     let url = std::env::var("LEADS_TEST_DATABASE_URL").expect("thiếu biến LEADS_TEST_DATABASE_URL");
-    let pool = PgPool::connect(&url)
+    let tuy_chon = PgConnectOptions::from_str(&url)
+        .expect("địa chỉ DB kiểm thử leads hợp lệ")
+        .application_name(&ten_ung_dung_leads(ten_test));
+    let pool = PgPool::connect_with(tuy_chon)
         .await
         .expect("kết nối PostgreSQL kiểm thử leads");
     ap_dung_schema_leads_mot_lan(&pool).await;
@@ -84,7 +130,9 @@ async fn ap_dung_schema_routing_mot_lan(pool: &PgPool) {
         .await
         .expect("kiểm tra schema");
         if !da_co {
-            sqlx::raw_sql(sql)
+            // Schema lấy từ file migration qua `include_str!` nên là hằng số tĩnh
+            // đã được kiểm soát, không chứa dữ liệu người dùng.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .execute(&mut *tx)
                 .await
                 .unwrap_or_else(|e| panic!("áp dụng schema {ten}: {e}"));
@@ -117,7 +165,9 @@ async fn ap_dung_schema_leads_mot_lan(pool: &PgPool) {
         .await
         .expect("kiểm tra schema");
         if !da_co {
-            sqlx::raw_sql(sql)
+            // Schema lấy từ file migration qua `include_str!` nên là hằng số tĩnh
+            // đã được kiểm soát, không chứa dữ liệu người dùng.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .execute(&mut *tx)
                 .await
                 .unwrap_or_else(|e| panic!("áp dụng schema {ten}: {e}"));
@@ -596,7 +646,7 @@ async fn chuan_bi_phan_bo(iam: &PgPool, leads: &PgPool) -> (Cay, i64, String) {
 #[tokio::test]
 async fn phan_bo_giao_cho_quan_ly_truc_tiep_cua_nut_dich() {
     let iam = ket_noi_db().await;
-    let leads = ket_noi_db_leads().await;
+    let leads = ket_noi_db_leads("chung").await;
     let mut valkey = ket_noi_valkey().await;
     let (cay, nguon, lead_id) = chuan_bi_phan_bo(&iam, &leads).await;
     let quan_ly = tao_nguoi_dung(&iam, true).await;
@@ -628,7 +678,7 @@ async fn phan_bo_giao_cho_quan_ly_truc_tiep_cua_nut_dich() {
 #[tokio::test]
 async fn phan_bo_thieu_quan_ly_giu_nguyen_chu_so_huu() {
     let iam = ket_noi_db().await;
-    let leads = ket_noi_db_leads().await;
+    let leads = ket_noi_db_leads("chung").await;
     let mut valkey = ket_noi_valkey().await;
     let (cay, nguon, lead_id) = chuan_bi_phan_bo(&iam, &leads).await;
     let (owner_truoc, _, _) = doc_lead_db(&leads, &lead_id).await;
@@ -657,7 +707,7 @@ async fn phan_bo_thieu_quan_ly_giu_nguyen_chu_so_huu() {
 #[tokio::test]
 async fn phan_bo_quan_ly_da_nghi_viec_coi_nhu_thieu() {
     let iam = ket_noi_db().await;
-    let leads = ket_noi_db_leads().await;
+    let leads = ket_noi_db_leads("chung").await;
     let mut valkey = ket_noi_valkey().await;
     let (cay, nguon, lead_id) = chuan_bi_phan_bo(&iam, &leads).await;
     let (owner_truoc, _, _) = doc_lead_db(&leads, &lead_id).await;
@@ -683,7 +733,7 @@ async fn phan_bo_quan_ly_da_nghi_viec_coi_nhu_thieu() {
 #[tokio::test]
 async fn phan_bo_thu_lai_khi_lead_doi_phien_ban_nhung_chu_so_huu_giu_nguyen() {
     let iam = ket_noi_db().await;
-    let leads = ket_noi_db_leads().await;
+    let leads = ket_noi_db_leads("doi-phien-ban").await;
     let valkey = ket_noi_valkey().await;
     let (cay, nguon, lead_id) = chuan_bi_phan_bo(&iam, &leads).await;
     let quan_ly = tao_nguoi_dung(&iam, true).await;
@@ -713,22 +763,9 @@ async fn phan_bo_thu_lai_khi_lead_doi_phien_ban_nhung_chu_so_huu_giu_nguyen() {
         .await
     });
 
-    // Chờ đến khi tiến trình phân bổ bị chặn ở UPDATE, tránh kiểm thử đoán thời gian.
-    let mut dang_cho = 0_i64;
-    for _ in 0..400 {
-        dang_cho = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity
-             WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE leads%'",
-        )
-        .fetch_one(&leads)
-        .await
-        .expect("kiểm tra khóa đang chờ");
-        if dang_cho > 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert!(dang_cho > 0, "phân bổ phải đang chờ khóa dòng lead");
+    // Chờ đến khi tiến trình phân bổ của chính test này bị chặn ở UPDATE.
+    let dang_cho = cho_doi_phien_bi_chan(&leads, "doi-phien-ban").await;
+    assert!(dang_cho, "phân bổ phải đang chờ khóa dòng lead");
 
     giu_khoa.commit().await.expect("commit giữ khóa");
     let ket_qua = tac_vu.await.expect("tác vụ phân bổ hoàn tất");
@@ -756,7 +793,7 @@ async fn phan_bo_thu_lai_khi_lead_doi_phien_ban_nhung_chu_so_huu_giu_nguyen() {
 #[tokio::test]
 async fn phan_bo_tu_choi_ghi_de_khi_nguoi_khac_da_doi_chu_so_huu() {
     let iam = ket_noi_db().await;
-    let leads = ket_noi_db_leads().await;
+    let leads = ket_noi_db_leads("chu-so-huu-da-doi").await;
     let valkey = ket_noi_valkey().await;
     let (cay, nguon, lead_id) = chuan_bi_phan_bo(&iam, &leads).await;
     let quan_ly = tao_nguoi_dung(&iam, true).await;
@@ -791,22 +828,9 @@ async fn phan_bo_tu_choi_ghi_de_khi_nguoi_khac_da_doi_chu_so_huu() {
         .await
     });
 
-    // Chờ đến khi tiến trình phân bổ bị chặn ở UPDATE, tránh kiểm thử đoán thời gian.
-    let mut dang_cho = 0_i64;
-    for _ in 0..400 {
-        dang_cho = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity
-             WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE leads%'",
-        )
-        .fetch_one(&leads)
-        .await
-        .expect("kiểm tra khóa đang chờ");
-        if dang_cho > 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert!(dang_cho > 0, "phân bổ phải đang chờ khóa dòng lead");
+    // Chờ đến khi tiến trình phân bổ của chính test này bị chặn ở UPDATE.
+    let dang_cho = cho_doi_phien_bi_chan(&leads, "chu-so-huu-da-doi").await;
+    assert!(dang_cho, "phân bổ phải đang chờ khóa dòng lead");
 
     giu_khoa.commit().await.expect("commit giữ khóa");
     let ket_qua = tac_vu.await.expect("tác vụ phân bổ hoàn tất");
@@ -829,7 +853,7 @@ async fn phan_bo_tu_choi_ghi_de_khi_nguoi_khac_da_doi_chu_so_huu() {
 #[tokio::test]
 async fn phan_bo_lai_tren_lead_da_phan_bo_khong_ghi_de() {
     let iam = ket_noi_db().await;
-    let leads = ket_noi_db_leads().await;
+    let leads = ket_noi_db_leads("chung").await;
     let mut valkey = ket_noi_valkey().await;
     let (cay, nguon, lead_id) = chuan_bi_phan_bo(&iam, &leads).await;
     let quan_ly = tao_nguoi_dung(&iam, true).await;
