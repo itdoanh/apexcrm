@@ -1,7 +1,7 @@
 # NHẬT KÝ PHIÊN 04: IAM KAFKA OUTBOX
 
 - Ngày: 2026-11-29
-- Trạng thái: Hoàn tất (trừ golangci-lint và -race, xem mục 5)
+- Trạng thái: Hoàn tất
 - Phạm vi: `services/iam` (platform/kafka, platform/relay, repository, cmd/server, config), `infra/compose`
 
 ## 1. Yêu cầu của người dùng
@@ -27,8 +27,9 @@
 | 3 | Thêm `IAM_KAFKA_BROKERS`, nối publisher và relay vào `main.go` | Xong |
 | 4 | Test tích hợp outbox với Postgres và Kafka thật | Xong |
 | 5 | gofmt, vet, go test trên hạ tầng thật | Xong |
-| 6 | golangci-lint, go test -race, gitleaks | Chưa chạy được (xem mục 5) |
-| 7 | Commit và đồng bộ remote | Đang làm |
+| 6 | golangci-lint, go test -race, gitleaks | Xong (xem mục 5) |
+| 7 | Commit và đồng bộ remote | Xong |
+| 8 | Cài MinGW để chạy -race | Xong |
 
 ## 4. Nhật ký thực hiện
 
@@ -50,16 +51,16 @@ Các lệnh đã chạy trong `services/iam`, với `IAM_TEST_ADMIN_URL` trỏ t
 - `go test -count=1 ./...`: đạt toàn bộ, gồm `cmd/server`, `domain`, `repository` (có `TestOutbox_GhiVaGuiLenKafkaThat` và `TestOutbox_LoiGuiGhiNhanVaThuLaiSau`), `transport/httpapi`.
 - `TestOutbox_GhiVaGuiLenKafkaThat` ghi outbox, relay gửi lên Kafka thật, rồi đọc lại bản ghi từ broker để kiểm tra topic, khóa phân vùng và nội dung.
 
-Chưa kiểm chứng:
+Bổ sung sau khi cài công cụ:
 
-- `go test -race`: máy không có C compiler (`CGO_ENABLED=0`), nên không chạy được race detector.
-- `golangci-lint`: chạy bằng `go run ...@latest` nhưng bộ phân tích kiểu lỗi với Go hiện tại (`undefined: pgx`, `undefined: jwt`, lỗi export data của `internal/goarch`). Đây là lỗi của công cụ, không phải của code.
-- `gitleaks`: chưa cài.
+- Cài MinGW-w64 (`BrechtSanders.WinLibs.POSIX.UCRT`, gcc 16.2.0) qua winget, đã thêm vào PATH người dùng. `CGO_ENABLED=1`.
+- `go test -race -count=1 ./...` trên PostgreSQL 17 (55432) và Kafka (59092): đạt toàn bộ, không có race.
+- `golangci-lint` v2.15.0 (build bằng go1.27.4): `0 issues`.
+- `gitleaks` trên cây làm việc: 2 finding, đều trong `infra/compose/.env`. File này bị `.gitignore` chặn, không có trong bất kỳ commit nào và không có trên `apexfintech`. Đây là file cấu hình cục bộ có mật khẩu, không phải lỗi rò rỉ.
+- `gitleaks` trên lịch sử git (17 commit, `--all`): không có leak.
 
 ## 6. Việc còn lại và rủi ro
 
-- Cài C compiler (ví dụ MinGW hoặc MSVC) để chạy `go test -race`.
-- Cập nhật golangci-lint lên phiên bản hỗ trợ Go đang dùng, hoặc cài binary đã build sẵn.
 - Relay chạy với một broker và replication 1. Chưa kiểm chứng với cụm nhiều broker.
 - `ProcessBatch` giữ transaction trong lúc gửi Kafka. Nếu Kafka chậm, transaction giữ khóa dòng lâu hơn. Cần theo dõi khi tải cao.
 - Chưa có kiểm thử nào cho việc relay gửi lại sau khi Kafka khôi phục từ lỗi toàn lô.
