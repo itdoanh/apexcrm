@@ -23,7 +23,13 @@ from pathlib import Path
 
 # Đường dẫn không được đưa lên remote apexfintech. Đây là nguồn duy nhất.
 # Khi thêm file AI ở chỗ khác, thêm vào đây và ghi vào nhật ký.
-EXCLUDED_PATHS = [".ai", ".cursor", "AGENTS.md"]
+EXCLUDED_PATHS = [
+    ".ai",
+    ".cursor",
+    "AGENTS.md",
+    "docs/PENDING-QUESTIONS.md",
+    "docs/PENDING-QUESTIONS-DE-XUAT.md",
+]
 
 SOURCE_BRANCH = "main"
 PUBLIC_BRANCH = "public"
