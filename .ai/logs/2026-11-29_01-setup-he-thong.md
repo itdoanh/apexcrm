@@ -53,3 +53,29 @@
 
 - 10:18: Đọc `yeucau.md`, `docs/06`, `docs/07`, `docs/PENDING-QUESTIONS.md`. Kiểm tra công cụ: git, gh, docker, go 1.26, rustc 1.98, node 24, docker compose v5 đều có sẵn.
 - 10:20: `git init -b main`, đặt `user.name=itdoanh` cho repo.
+- 10:30: Tạo `.gitignore`, `.gitattributes`, `.editorconfig`, `AGENTS.md`, `.ai/README.md`, skills `00` đến `11`, `.cursor/rules/apex-ai.mdc`.
+- Kiểm chứng image bằng `docker manifest inspect`: Postgres, Valkey, Kafka, ClickHouse, Envoy, Prometheus, Grafana đều có tag thật. MinIO không lấy được tag nào, nên chưa đưa vào compose.
+- `infra/compose/docker-compose.yml` (Postgres, Valkey, Kafka KRaft, ClickHouse): `docker compose config --quiet` thành công.
+- Sửa lỗi: script `sync_remotes.py` crash khi in chữ `Đ` trên console cp1252. Đã ép stdout UTF-8.
+- Commit `cbe4df3` trên `main`, tác giả `itdoanh <itdoanh@users.noreply.github.com>`.
+- `python scripts/sync_remotes.py --dry-run`: 18 file, không có `.ai`, `.cursor`, `AGENTS.md`.
+- Đẩy `main` lên `itdoanh`: thành công. Xác minh bằng `git ls-remote`, remote có `cbe4df3`.
+- Tạo commit `public` `d8edd2f` tác giả `apexfintech`, không chứa file AI (kiểm tra: 0 file rò rỉ).
+- Đẩy `public` lên `apexfintech`: **thất bại, 403**. GitHub báo `Permission to apexfintech/crm.git denied to itdoanh`. Tài khoản `itdoanh` chưa có quyền ghi trên `apexfintech/crm`.
+
+## 7. Kiểm chứng
+
+- `docker compose config --quiet`: thành công.
+- `python -m py_compile scripts/sync_remotes.py`: thành công.
+- Dry-run lọc file: đúng.
+- Remote `itdoanh`: đã có `main` tại `cbe4df3`.
+- Remote `apexfintech`: **chưa đẩy được**.
+- Chưa chạy container thật (`docker compose up`). Việc này làm sau khi người dùng xác nhận.
+
+## 8. Việc còn lại và rủi ro
+
+- Cần người dùng cấp quyền Write cho `itdoanh` trên `apexfintech/crm`, hoặc đăng nhập tài khoản có quyền. Sau đó chạy lại `python scripts/sync_remotes.py`.
+- Cần xác nhận email `apexfintech@users.noreply.github.com`. Đây là địa chỉ chưa kiểm chứng.
+- MinIO: chưa có image hợp lệ. Cần người dùng chọn nguồn.
+- 9 câu hỏi mở trong `docs/PENDING-QUESTIONS.md` vẫn chưa quyết.
+- Chưa có lệnh bắt đầu code, nên chưa viết code tính năng.
