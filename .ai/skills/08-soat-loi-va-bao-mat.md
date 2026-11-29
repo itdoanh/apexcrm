@@ -39,6 +39,7 @@ Chạy trước mỗi commit và trước khi báo hoàn thành. Checklist này 
 
 ## E. Bảo mật
 
+- [ ] Băm mật khẩu (nếu có) dùng **argon2id**. Không dùng bcrypt, scrypt, MD5, SHA thường cho mật khẩu. Tham số tối thiểu theo OWASP, ghi trong code và nhật ký. Quyết định của người dùng ngày 29/11/2026.
 - [ ] Không có bí mật trong code, log, commit. Chạy `gitleaks detect` trước commit.
 - [ ] `.env` không được commit. Chỉ `.env.example` không có giá trị thật.
 - [ ] SQL dùng tham số hóa (`sqlc`, `sqlx`, placeholder). Không nối chuỗi SQL với dữ liệu người dùng.

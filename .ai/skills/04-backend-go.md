@@ -45,6 +45,7 @@ Chỉ đưa vào `internal/` những gì không dùng ngoài service. Không t�
 8. **Số tiền.** Dùng kiểu decimal, không dùng `float64`.
 9. **Thời gian.** Lưu `time.Time` ở UTC. Không dùng `time.Now()` trực tiếp trong domain. Inject `Clock` để kiểm thử.
 10. **Cấu hình.** Đọc từ biến môi trường, kiểm tra đầy đủ khi khởi động. Thiếu biến bắt buộc thì thoát ngay với thông báo tiếng Việt.
+11. **Mật khẩu.** Băm bằng argon2id (`golang.org/x/crypto/argon2`). Không dùng bcrypt.
 11. **Log.** Dùng `log/slog` dạng JSON. Mỗi log có `request_id`, `service`. Không log PII, token.
 12. **Health.** Mọi service có `/healthz` (còn sống) và `/readyz` (đã kết nối DB, Kafka, Valkey).
 13. **Chú thích.** Chỉ chú thích phần có lý do không hiển nhiên. Tiếng Anh hoặc tiếng Việt đều được. Không ghi lại những gì code đã nói rõ.
