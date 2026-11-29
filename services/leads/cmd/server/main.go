@@ -99,6 +99,18 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("khởi tạo use case: %w", err)
 	}
+	// Chèn danh mục trạng thái và luật SLA mặc định.
+	//
+	// `yeucau.md` §3.4.B và §3.4.C yêu cầu danh mục trạng thái và luật SLA phải có
+	// sẵn. Không có bước này thì bảng `statuses` rỗng, và công cụ SLA không JOIN
+	// được nên không hẹn giờ được cho lead nào.
+	soTrangThai, soLuat, err := svc.Bootstrap(startCtx)
+	if err != nil {
+		return fmt.Errorf("chèn dữ liệu danh mục mặc định: %w", err)
+	}
+	if soTrangThai > 0 || soLuat > 0 {
+		logger.Info("đã chèn dữ liệu danh mục mặc định", "trang_thai", soTrangThai, "luat_sla", soLuat)
+	}
 	verifier, err := httpapi.NewTokenVerifier(cfg.JWTSecret, clk)
 	if err != nil {
 		return fmt.Errorf("khởi tạo bộ xác minh token: %w", err)

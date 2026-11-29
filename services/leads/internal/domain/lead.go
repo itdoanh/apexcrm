@@ -10,8 +10,12 @@ import (
 )
 
 const (
-	// StatusDefault là trạng thái ban đầu khi chưa gửi trạng thái. Bảng trạng thái động thuộc giai đoạn sau.
-	StatusDefault = "MOI"
+	// StatusDefault là trạng thái ban đầu khi chưa gửi trạng thái.
+	//
+	// Mã này phải khớp với danh mục trạng thái mặc định trong `defaultStatuses`
+	// (migration 0006). Nếu lệch, công cụ SLA không JOIN được `statuses` và lead
+	// mới sẽ không được hẹn giờ.
+	StatusDefault = "MOI_TIEP_NHAN"
 	// MaxAliasLength là số ký tự tối đa của tên gợi nhớ, khớp với VARCHAR(255).
 	MaxAliasLength = 255
 	// MaxInfoBytes là kích thước tối đa của trường info (JSON), tránh payload quá lớn.
@@ -47,9 +51,27 @@ type Lead struct {
 	OwnerOrgNodeID  int64
 	OwnerOrgPath    string
 	CreatedByUserID string
-	Version         int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// IsInPool cho biết lead đang nằm trong kho số hay không.
+	//
+	// Lead nằm kho thì không có chủ sở hữu: nó chưa ai nhận. Vì vậy ba cột
+	// `owner_*` có thể rỗng (migration 0008 nới NOT NULL).
+	IsInPool bool
+	// PoolOrgPath là đường dẫn ltree của kho đang chứa lead. Rỗng khi lead không
+	// nằm kho.
+	PoolOrgPath string
+	// PoolPriorityRank là thứ tự ưu tiên trong kho. Nil nghĩa là chưa xếp hạng.
+	PoolPriorityRank *int
+	// EnteredPoolAt là thời điểm vào kho, dùng tính thời gian chờ. Nil khi lead
+	// không nằm kho.
+	EnteredPoolAt *time.Time
+	// IsConvertedCustomer cho biết lead đã chuyển đổi thành khách hàng. Lead
+	// đã chuyển đổi không quay lại kho số.
+	IsConvertedCustomer bool
+	// CustomerID là khách hàng sau khi chuyển đổi. Rỗng khi lead chưa chuyển đổi.
+	CustomerID string
+	Version    int
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // Activity là một dòng lịch sử thao tác trên lead. Detail không được chứa SĐT thô.

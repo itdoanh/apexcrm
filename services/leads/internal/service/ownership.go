@@ -89,10 +89,26 @@ func (s *Service) TransferLead(ctx context.Context, actor domain.Actor, id strin
 		if toUser != "" {
 			lead.OwnerOrgNodeID = in.ToOrgNodeID
 			lead.OwnerOrgPath = in.ToOrgPath
+			// Lead có chủ thì không nằm kho.
+			lead.IsInPool = false
+			lead.PoolOrgPath = ""
+			lead.EnteredPoolAt = nil
 		} else {
-			// Trả về kho: không còn chủ sở hữu.
-			lead.OwnerOrgNodeID = actor.OrgNodeID
-			lead.OwnerOrgPath = actor.OrgPath
+			// Trả về kho: lead vào kho của người trả và không còn chủ sở hữu.
+			//
+			// Cả ba cột chủ sở hữu phải rỗng, vì lead nằm kho thì chưa ai nhận
+			// (migration 0008 cho phép NULL ở ba cột này). Ràng buộc
+			// `chk_leads_pool_path` của migration 0004 bắt buộc lead nằm kho thì
+			// phải có `pool_org_path`, nên hai phần được ghi đồng thời.
+			//
+			// Trước đây chỉ xoá `owner_user_id` nên lead rơi vào trạng thái mồ
+			// côi: không ai sở hữu mà cũng không nằm trong kho nào, biến mất
+			// khỏi cả danh sách nhân viên lẫn danh sách kho.
+			lead.OwnerOrgNodeID = 0
+			lead.OwnerOrgPath = ""
+			lead.IsInPool = true
+			lead.PoolOrgPath = actor.OrgPath
+			lead.EnteredPoolAt = &now
 		}
 		// `status_version` tăng để worker SLA không bắn nhầm cho trạng thái cũ.
 		lead.StatusVersion++

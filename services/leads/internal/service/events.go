@@ -20,9 +20,17 @@ const (
 	// TopicSLA là topic sự kiện của động cơ SLA (thông báo chủ sở hữu, thông báo
 	// quản lý, thu hồi kho, điều chỉnh điểm ẩn).
 	TopicSLA = "crm.sla.triggers"
+	// TopicRevenue là topic sự kiện doanh thu khách hàng. Động cơ hoa hồng 3
+	// nguồn nghe topic này để tính Hoa hồng Nguồn 2 và Hoa hồng Nguồn 3.
+	TopicRevenue = "crm.revenue.events"
 
 	EventLeadCreated = "crm.leads.lead_created"
 	EventLeadUpdated = "crm.leads.lead_updated"
+	// EventCustomerRevenueRecorded là sự kiện ghi nhận doanh thu từ khách hàng.
+	//
+	// Theo `yeucau.md` §3.4.D, sự kiện này kích hoạt tính Hoa hồng Nguồn 2
+	// (Khách đạt chuẩn - CPA) và chuẩn bị dữ liệu cho Hoa hồng Nguồn 3 (Doanh số).
+	EventCustomerRevenueRecorded = "crm.customers.revenue_recorded"
 )
 
 // EventTopics trả về mọi topic mà Lead phát ra, để khởi động tạo sẵn.
@@ -31,7 +39,7 @@ const (
 // có sự kiện ghi vào `outbox_events` đều phải được khai báo ở đây. Thiếu một topic
 // thì sự kiện nằm lại trong outbox mà không bao giờ tới broker.
 func EventTopics() []string {
-	return []string{TopicLifecycle, TopicPool, TopicSLA}
+	return []string{TopicLifecycle, TopicPool, TopicSLA, TopicRevenue}
 }
 
 // OutboxEvent là sự kiện được ghi vào outbox trong cùng transaction với nghiệp vụ.

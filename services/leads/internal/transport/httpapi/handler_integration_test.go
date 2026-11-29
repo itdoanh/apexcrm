@@ -49,7 +49,12 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool := testdb.New(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// Ghi log ra stdout khi có biến môi trường bật, để tìm lỗi trong test.
+	logOut := io.Discard
+	if os.Getenv("LEADS_TEST_VERBOSE") != "" {
+		logOut = os.Stdout
+	}
+	logger := slog.New(slog.NewTextHandler(logOut, nil))
 	clk := clock.System{}
 
 	cipher, err := crypto.NewCipher(bytesOf(0x11, 32))

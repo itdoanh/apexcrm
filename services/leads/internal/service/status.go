@@ -445,6 +445,80 @@ func (s *Service) SeedDefaultStatuses(ctx context.Context, actor domain.Actor) (
 	return created, nil
 }
 
+// SeedDefaultSlaRules chèn các luật SLA mặc định nếu chưa có luật nào cho trạng
+// thái tương ứng.
+//
+// Danh mục luật mặc định lấy từ ví dụ thực tế trong `yeucau.md` §3.4.C:
+//   - Luật 1: `Đang chăm sóc` > 7 ngày không cập nhật → cảnh báo Sales và Trưởng nhóm.
+//   - Luật 2: `Không nghe máy` > 1 giờ không cập nhật → nhắc gọi lại;
+//     > 24 giờ không cập nhật → tự động thu hồi đẩy về Kho Nhóm.
+//
+// Hàm chạy khi khởi động dịch vụ và không ghi đè luật đã có, nên cấu hình của
+// Admin vẫn được giữ nguyên.
+func (s *Service) SeedDefaultSlaRules(ctx context.Context, actor domain.Actor) (int, error) {
+	if err := actor.Authorize(); err != nil {
+		return 0, err
+	}
+	now := s.now()
+	created := 0
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		for _, rule := range defaultSlaRules(actor.UserID, now) {
+			existing, err := tx.ListSlaRules(ctx, rule.StatusCode, true)
+			if err != nil {
+				return err
+			}
+			// Trạng thái đã có luật rồi thì không chèn thêm, để Admin toàn quyền
+			// cấu hình một chỗ.
+			if len(existing) > 0 {
+				continue
+			}
+			if _, err := tx.InsertSlaRule(ctx, rule); err != nil {
+				return err
+			}
+			created++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return created, nil
+}
+
+// defaultSlaRules là danh mục luật SLA mặc định theo `yeucau.md` §3.4.C.
+func defaultSlaRules(adminID string, now time.Time) []domain.SlaRule {
+	// 7 ngày = 7 * 24 * 60 phút.
+	phut_7_ngay := 7 * 24 * 60
+	return []domain.SlaRule{
+		{
+			// Luật 1a: `Đang chăm sóc` quá 7 ngày không cập nhật, cảnh báo Sales.
+			StatusCode: "DANG_CHAM_SOC", DurationMinutes: phut_7_ngay,
+			Timezone: domain.SLADefaultTimezone, ActionType: domain.SLAActionNotifyOwner,
+			Priority: 100, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			// Luật 1b: `Đang chăm sóc` quá 7 ngày không cập nhật, cảnh báo Trưởng nhóm.
+			StatusCode: "DANG_CHAM_SOC", DurationMinutes: phut_7_ngay,
+			Timezone: domain.SLADefaultTimezone, ActionType: domain.SLAActionNotifyManager,
+			Priority: 110, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			// Luật 2a: `Không nghe máy` quá 1 giờ không cập nhật, nhắc gọi lại.
+			StatusCode: "KHONG_NGHE_MAY", DurationMinutes: 60,
+			Timezone: domain.SLADefaultTimezone, ActionType: domain.SLAActionNotifyOwner,
+			Priority: 100, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			// Luật 2b: `Không nghe máy` quá 24 giờ không cập nhật, tự thu hồi về
+			// Kho Nhóm.
+			StatusCode: "KHONG_NGHE_MAY", DurationMinutes: 24 * 60,
+			Timezone: domain.SLADefaultTimezone, ActionType: domain.SLAActionAutoReturnToPool,
+			ReturnPoolScope: domain.SLAReturnScopeTeam,
+			Priority:        110, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now,
+		},
+	}
+}
+
 // defaultStatuses là danh mục trạng thái mặc định theo `yeucau.md` §3.4.B.
 //
 // Trạng thái đếm "Không nghe máy" có trần 3 lần và khoảng cách tối thiểu 30 phút

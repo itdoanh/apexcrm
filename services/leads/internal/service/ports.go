@@ -87,4 +87,24 @@ type Tx interface {
 	InsertOwnershipHistory(ctx context.Context, h domain.OwnershipHistory) error
 	// ListOwnershipHistory đọc lịch sử sở hữu của một lead, mới nhất trước.
 	ListOwnershipHistory(ctx context.Context, leadID string) ([]domain.OwnershipHistory, error)
+	// InsertCustomer ghi khách hàng mới. Mã khách hàng do DB sinh.
+	InsertCustomer(ctx context.Context, c domain.Customer) (domain.Customer, error)
+	// GetCustomer đọc khách hàng theo id trong cây.
+	GetCustomer(ctx context.Context, treeID int64, id string) (domain.Customer, error)
+	// GetCustomerByPhoneHash đọc khách hàng theo chỉ mục HMAC SĐT trong cây.
+	GetCustomerByPhoneHash(ctx context.Context, treeID int64, phoneHash []byte) (domain.Customer, error)
+	// InsertCustomerTransaction ghi một giao dịch tài chính của khách hàng.
+	InsertCustomerTransaction(ctx context.Context, tx domain.CustomerTransaction) error
+	// AddCustomerTotals cộng dồn doanh thu, ký quỹ và khối lượng lô của khách hàng.
+	AddCustomerTotals(ctx context.Context, customerID, revenue, margin, lotVolume string) error
+	// MarkLeadConverted đánh dấu lead đã chuyển đổi thành khách hàng.
+	MarkLeadConverted(ctx context.Context, leadID, customerID, statusCode string) error
+	// ListSlaRules đọc danh sách luật SLA, sắp theo ưu tiên.
+	ListSlaRules(ctx context.Context, statusCode string, includeInactive bool) ([]domain.SlaRule, error)
+	// GetSlaRule đọc một luật SLA theo id. Khi lock = true, dòng bị khóa đến hết transaction.
+	GetSlaRule(ctx context.Context, id int64, lock bool) (domain.SlaRule, error)
+	// InsertSlaRule ghi luật SLA mới và trả bản ghi đã lưu.
+	InsertSlaRule(ctx context.Context, r domain.SlaRule) (domain.SlaRule, error)
+	// UpdateSlaRule ghi lại luật SLA sau khi sửa.
+	UpdateSlaRule(ctx context.Context, r domain.SlaRule) (domain.SlaRule, error)
 }

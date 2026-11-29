@@ -36,6 +36,15 @@ func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger) http.Han
 	mux.Handle("POST /api/v1/leads/{id}/transfer", auth(http.HandlerFunc(h.TransferLead)))
 	mux.Handle("GET /api/v1/leads/{id}/ownership-history", auth(http.HandlerFunc(h.ListOwnershipHistory)))
 
+	// Luật SLA cho từng trạng thái. Đọc thì mọi người dùng đã xác thực đều được,
+	// ghi thì quyền do use case kiểm tra theo cấp bậc.
+	mux.Handle("GET /api/v1/sla-rules", auth(http.HandlerFunc(h.ListSlaRules)))
+	mux.Handle("POST /api/v1/sla-rules", auth(http.HandlerFunc(h.CreateSlaRule)))
+	mux.Handle("PATCH /api/v1/sla-rules/{id}", auth(http.HandlerFunc(h.UpdateSlaRule)))
+
+	// Chuyển đổi lead thành khách hàng, kèm giao dịch tài chính.
+	mux.Handle("POST /api/v1/leads/{id}/convert", auth(http.HandlerFunc(h.ConvertLead)))
+
 	// Webhook không dùng Bearer token: xác thực bằng token đường dẫn và chữ ký HMAC trên body.
 	mux.HandleFunc("POST /api/v1/webhooks/leads/{token}", h.ReceiveWebhook)
 

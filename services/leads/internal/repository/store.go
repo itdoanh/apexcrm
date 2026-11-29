@@ -80,7 +80,9 @@ func mapErr(op string, err error) error {
 const leadColumns = `id::text, tree_id, phone_encrypted, phone_hash, phone_masked, alias_name,
 	info, source_code, source_id, status, status_version, no_answer_count, last_counter_at,
 	COALESCE(owner_user_id::text, ''), COALESCE(owner_org_node_id, 0), COALESCE(owner_org_path::text, ''),
-	created_by_user_id::text, version, created_at, updated_at`
+	created_by_user_id::text, version, created_at, updated_at,
+	is_in_pool, COALESCE(pool_org_path::text, ''), pool_priority_rank, entered_pool_at,
+	is_converted_customer, COALESCE(customer_id::text, '')`
 
 // scanLead đọc một dòng theo leadColumns.
 func scanLead(row pgx.Row) (domain.Lead, error) {
@@ -89,7 +91,9 @@ func scanLead(row pgx.Row) (domain.Lead, error) {
 	err := row.Scan(&l.ID, &l.TreeID, &l.PhoneEncrypted, &l.PhoneHash, &l.PhoneMasked, &l.AliasName,
 		&info, &l.SourceCode, &l.SourceID, &l.Status, &l.StatusVersion, &l.NoAnswerCount,
 		&l.LastCounterAt, &l.OwnerUserID, &l.OwnerOrgNodeID, &l.OwnerOrgPath,
-		&l.CreatedByUserID, &l.Version, &l.CreatedAt, &l.UpdatedAt)
+		&l.CreatedByUserID, &l.Version, &l.CreatedAt, &l.UpdatedAt,
+		&l.IsInPool, &l.PoolOrgPath, &l.PoolPriorityRank, &l.EnteredPoolAt,
+		&l.IsConvertedCustomer, &l.CustomerID)
 	if err != nil {
 		return domain.Lead{}, err
 	}
@@ -178,6 +182,11 @@ func (t *txStore) ListLeads(ctx context.Context, q service.LeadQuery) ([]domain.
 // Chuỗi rỗng ở `OwnerUserID` được ghi thành NULL, vì lead trả về kho số thì không
 // còn chủ sở hữu (migration 0008 cho phép NULL ở ba cột này). `NULLIF` giữ cho
 // câu lệnh không phụ thuộc việc chuỗi rỗng có hợp lệ với kiểu uuid hay không.
+//
+// Bốn cột kho số (`is_in_pool`, `pool_org_path`, `pool_priority_rank`,
+// `entered_pool_at`) cũng được ghi lại vì thao tác trả lead về kho đi qua cùng
+// hàm này. Ràng buộc `chk_leads_pool_path` của migration 0004 bắt buộc lead nằm
+// kho thì phải có `pool_org_path`, và lead không nằm kho thì phải không có.
 func (t *txStore) UpdateLead(ctx context.Context, l domain.Lead, expectedVersion int) error {
 	info, err := json.Marshal(l.Info)
 	if err != nil {
@@ -190,12 +199,17 @@ func (t *txStore) UpdateLead(ctx context.Context, l domain.Lead, expectedVersion
 		     owner_user_id = NULLIF($10, '')::uuid,
 		     owner_org_node_id = NULLIF($11, 0),
 		     owner_org_path = NULLIF($12, '')::text::ltree,
+		     is_in_pool = $16,
+		     pool_org_path = NULLIF($17, '')::text::ltree,
+		     pool_priority_rank = $18,
+		     entered_pool_at = $19,
 		     version = $13, updated_at = $14
 		 WHERE id = $1::uuid AND tree_id = $2 AND version = $15`,
 		l.ID, l.TreeID, l.AliasName, l.SourceCode, l.Status, string(info),
 		l.StatusVersion, l.NoAnswerCount, l.LastCounterAt,
 		l.OwnerUserID, l.OwnerOrgNodeID, l.OwnerOrgPath,
 		l.Version, l.UpdatedAt, expectedVersion,
+		l.IsInPool, l.PoolOrgPath, l.PoolPriorityRank, l.EnteredPoolAt,
 	)
 	if err != nil {
 		return mapErr("cập nhật lead", err)

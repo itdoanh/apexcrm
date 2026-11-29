@@ -36,6 +36,12 @@ pub struct KetQuaTraKho {
 ///
 /// Ràng buộc an toàn: chỉ chủ sở hữu hiện tại của lead mới được trả. Người khác
 /// không thể đẩy lead ra khỏi danh sách chăm sóc của nhau.
+///
+/// Khi trả về kho thì ba cột chủ sở hữu bị xoá (`owner_user_id`,
+/// `owner_org_node_id`, `owner_org_path`). Lead nằm kho là lead chưa ai nhận, nên
+/// nếu giữ lại chủ sở hữu cũ thì người đó vẫn truy cập được lead đã trả, trái với
+/// yêu cầu "xoá quyền truy cập" của `yeucau.md` §3.4.C. Ba cột này cho phép NULL
+/// từ migration `0008`.
 pub async fn tra_lead_ve_kho(
     leads: &PgPool,
     nguoi: &NguoiGoi,
@@ -66,6 +72,9 @@ pub async fn tra_lead_ve_kho(
             pool_priority_rank = COALESCE($5::smallint, pool_priority_rank, 0),
             entered_pool_at = NOW(),
             claimed_at = NULL,
+            owner_user_id = NULL,
+            owner_org_node_id = NULL,
+            owner_org_path = NULL,
             returned_count = returned_count + 1,
             status_version = status_version + 1,
             version = version + 1,

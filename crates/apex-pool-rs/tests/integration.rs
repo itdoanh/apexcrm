@@ -24,6 +24,10 @@ const LEADS_SCHEMA_0003: &str =
 const LEADS_SCHEMA_0004: &str = include_str!("../../../services/leads/migrations/0004_pool.sql");
 const LEADS_SCHEMA_0005: &str =
     include_str!("../../../services/leads/migrations/0005_pool_converted_customer.sql");
+const LEADS_SCHEMA_0008: &str =
+    include_str!("../../../services/leads/migrations/0008_lead_owner_nullable_sla_constraint.sql");
+const LEADS_SCHEMA_0007: &str =
+    include_str!("../../../services/leads/migrations/0007_sla_rules.sql");
 const IAM_SCHEMA: &str = include_str!("../../../services/iam/migrations/0001_init_schema.sql");
 const IAM_SCHEMA_0004: &str =
     include_str!("../../../services/iam/migrations/0004_org_node_manager.sql");
@@ -46,12 +50,26 @@ async fn ap_dung_schema(pool: &PgPool) {
         ("leads.source_id", LEADS_SCHEMA_0003),
         ("pool_access_scopes", LEADS_SCHEMA_0004),
         ("leads.is_converted_customer", LEADS_SCHEMA_0005),
+        // Luật SLA và nhật ký kích hoạt tạo nền cho migration 0008 (ràng buộc UNIQUE
+        // `uq_sla_trigger_once` nằm trên bảng `sla_trigger_log`).
+        ("status_sla_rules", LEADS_SCHEMA_0007),
+        ("sla_trigger_log", LEADS_SCHEMA_0007),
+        // Migration 0008 nới ràng buộc NOT NULL của ba cột chủ sở hữu. Cột
+        // `leads.owner_user_id` đã tồn tại từ migration 0001, nên phải kiểm tra
+        // **nullability** chứ không kiểm tra sự tồn tại của cột.
+        ("leads.owner_user_id:nullable", LEADS_SCHEMA_0008),
     ] {
         let da_co: bool = sqlx::query_scalar(
-            "SELECT CASE WHEN $1 LIKE '%.%'
-                THEN EXISTS (SELECT 1 FROM information_schema.columns
-                             WHERE table_name = split_part($1, '.', 1)
-                               AND column_name = split_part($1, '.', 2))
+            "SELECT CASE
+                WHEN $1 LIKE '%.%:nullable'
+                    THEN NOT EXISTS (SELECT 1 FROM information_schema.columns
+                                     WHERE table_name = split_part(split_part($1, ':', 1), '.', 1)
+                                       AND column_name = split_part(split_part($1, ':', 1), '.', 2)
+                                       AND is_nullable = 'NO')
+                WHEN $1 LIKE '%.%'
+                    THEN EXISTS (SELECT 1 FROM information_schema.columns
+                                 WHERE table_name = split_part($1, '.', 1)
+                                   AND column_name = split_part($1, '.', 2))
                 ELSE to_regclass($1) IS NOT NULL END",
         )
         .bind(dau)
@@ -970,6 +988,32 @@ async fn tra_lead_ve_kho_thi_lead_quay_lai_kho() {
     .await
     .expect("đếm nhật ký");
     assert_eq!(nhat_ky, 1, "phải ghi nhật ký trả kho");
+
+    // Lead nằm kho thì không còn chủ sở hữu.
+    //
+    // `yeucau.md` §3.4.C yêu cầu thu hồi kho phải "xóa quyền truy cập của sale
+    // đó tức thì". Nếu còn giữ `owner_user_id` thì sale cũ vẫn truy cập được
+    // lead đã trả.
+    let chu_so_huu: (Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT owner_user_id::text, owner_org_node_id, owner_org_path::text
+         FROM leads WHERE id = $1::uuid",
+    )
+    .bind(&lead_id)
+    .fetch_one(&leads)
+    .await
+    .expect("đọc chủ sở hữu sau khi trả kho");
+    assert!(
+        chu_so_huu.0.is_none(),
+        "lead trả về kho không được giữ chủ sở hữu cũ"
+    );
+    assert!(
+        chu_so_huu.1.is_none(),
+        "lead trả về kho không được giữ nút tổ chức của chủ sở hữu cũ"
+    );
+    assert!(
+        chu_so_huu.2.is_none(),
+        "lead trả về kho không được giữ đường dẫn chủ sở hữu cũ"
+    );
 }
 
 /// Kịch bản: người không phải chủ sở hữu không thể trả lead của người khác về kho.
