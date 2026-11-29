@@ -204,11 +204,24 @@ Tất cả đều chạy thật trên hạ tầng dev (PostgreSQL 17, Valkey 8, 
 | Go test | `go test ./... -count=1` | `leads` ok, `iam` 4 package ok |
 | Rủi ro Rust | `cargo audit` | 0 lỗ hổng; 3 cảnh báo unmaintained đã được allowlist (`chrono`, `chrono-tz`, `rustls-pemfile`) |
 | Rủi ro Go | `govulncheck ./...` (leads) | 0 lỗ hổng mã của dự án bị ảnh hưởng |
-| Bí mật | `gitleaks detect` | Không phát hiện leak (32 commit, ~2.19 MB) |
+| Bí mật | `gitleaks detect` | Không phát hiện leak (33 commit, ~2.41 MB) |
 
 Ghi chú: `cargo audit` báo 3 crate `unmaintained` (`chrono` 0.4.45, `chrono-tz` 0.10.4,
 `rustls-pemfile` 2.2.0). Đây là cảnh báo đã được allowlist sẵn trong `crates/.cargo/audit.toml`,
 không phải lỗ hổng bảo mật (không có advisory "vulnerability").
+
+### 5.1 Commit và đồng bộ remote
+
+- Commit `4b7b246` trên `main`, đứng tên `itdoanh <157219955+itdoanh@users.noreply.github.com>`.
+  Cập nhật `git config --local user.email` cho khớp skill 10 (trước đó là `itdoanh@users.noreply.github.com`).
+- `gitleaks detect` chạy lại sau commit: không phát hiện leak (33 commit).
+- `python scripts/sync_remotes.py`: cây lọc 153 file, tạo commit `public` `7244e34c`
+  đứng tên `apexfintech <apexfintech@users.noreply.github.com>`, đẩy thành công:
+  - `main:main` lên remote `itdoanh` → `4b7b246`.
+  - `public:main` lên remote `apexfintech` → `7244e34`.
+- Kiểm tra cây `public` sau khi đẩy: 0 file rò rỉ (không có `.ai/`, `.cursor/`, `AGENTS.md`,
+  `docs/PENDING-QUESTIONS*.md`). Đủ 9 file crate `apex-sla-rs`, 3 file migration `0006..0008`
+  và 9 file Go mới của phần trạng thái động đều có mặt trên remote `apexfintech`.
 
 ## 6. Việc còn lại và rủi ro
 
@@ -216,5 +229,9 @@ không phải lỗ hổng bảo mật (không có advisory "vulnerability").
   và benchmark phân bổ lead.
 - WebSocket realtime eviction của kho số (`docs/04` §3.3 bước 6) chưa làm.
 - `docs/PENDING-QUESTIONS.md`: chưa có câu hỏi mở nào bị tự quyết trong phiên này.
-- Đồng bộ remote: commit trên `main` (remote `itdoanh`), nhánh `public` dùng để đồng bộ
-  về `apexfintech`. `.ai/` không đẩy lên `apexfintech` theo skill 10.
+- Đồng bộ remote: đã xong trong phiên này (mục 5.1). Lưu ý về danh tính: email
+  `apexfintech@users.noreply.github.com` vẫn là địa chỉ chưa được xác minh theo ghi chú
+  ở skill 10, cần người dùng xác nhận nếu muốn dùng email riêng của tài khoản.
+- Địa chỉ Kafka topic `crm.sla.triggers` và `crm.pool.events` đã khai báo trong
+  `service.EventTopics()`, nhưng chưa có bước kiểm chứng end-to-end từ worker SLA ra
+  Kafka broker (cần broker đăng ký topic và chạy worker thật).
