@@ -1,0 +1,87 @@
+package domain
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	// StatusDefault là trạng thái ban đầu khi chưa gửi trạng thái. Bảng trạng thái động thuộc giai đoạn sau.
+	StatusDefault = "MOI"
+	// MaxAliasLength là số ký tự tối đa của tên gợi nhớ, khớp với VARCHAR(255).
+	MaxAliasLength = 255
+	// MaxInfoBytes là kích thước tối đa của trường info (JSON), tránh payload quá lớn.
+	MaxInfoBytes = 16 * 1024
+)
+
+var codePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// Lead là một đầu mối khách hàng. Phone chỉ tồn tại dưới dạng mã hóa và chỉ mục HMAC.
+type Lead struct {
+	ID              string
+	TreeID          int64
+	PhoneEncrypted  []byte
+	PhoneHash       []byte
+	PhoneMasked     string
+	AliasName       string
+	Info            map[string]any
+	SourceCode      string
+	Status          string
+	OwnerUserID     string
+	OwnerOrgNodeID  int64
+	OwnerOrgPath    string
+	CreatedByUserID string
+	Version         int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// Activity là một dòng lịch sử thao tác trên lead. Detail không được chứa SĐT thô.
+type Activity struct {
+	LeadID      string
+	ActorUserID string
+	Action      string
+	Detail      map[string]any
+	CreatedAt   time.Time
+}
+
+// ValidateID kiểm tra mã lead có đúng định dạng UUID.
+func ValidateID(id string) error {
+	if !IsUUID(id) {
+		return fmt.Errorf("mã lead phải là UUID: %w", ErrInvalidInput)
+	}
+	return nil
+}
+
+// ValidateCode kiểm tra mã in hoa dạng SNAKE_CASE, ví dụ mã trạng thái hoặc mã nguồn.
+func ValidateCode(field, value string) error {
+	if !codePattern.MatchString(value) {
+		return fmt.Errorf("%s phải gồm chữ in hoa, chữ số hoặc dấu gạch dưới, tối đa 64 ký tự: %w", field, ErrInvalidInput)
+	}
+	return nil
+}
+
+// NormalizeAlias bỏ khoảng trắng đầu cuối và kiểm tra độ dài.
+func NormalizeAlias(alias string) (string, error) {
+	alias = strings.TrimSpace(alias)
+	if utf8.RuneCountInString(alias) > MaxAliasLength {
+		return "", fmt.Errorf("tên gợi nhớ tối đa %d ký tự: %w", MaxAliasLength, ErrInvalidInput)
+	}
+	return alias, nil
+}
+
+// ValidateInfo kiểm tra trường info có mã hóa được và không vượt giới hạn kích thước.
+func ValidateInfo(info map[string]any) error {
+	body, err := json.Marshal(info)
+	if err != nil {
+		return fmt.Errorf("thông tin bổ sung không hợp lệ: %w", ErrInvalidInput)
+	}
+	if len(body) > MaxInfoBytes {
+		return fmt.Errorf("thông tin bổ sung vượt quá %d byte: %w", MaxInfoBytes, ErrInvalidInput)
+	}
+	return nil
+}

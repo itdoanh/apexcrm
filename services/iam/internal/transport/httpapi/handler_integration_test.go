@@ -269,7 +269,7 @@ func TestXacThuc_TokenSaiKhoaBiTuChoi(t *testing.T) {
 	if err != nil {
 		t.Fatalf("khởi tạo bộ phát token khác: %v", err)
 	}
-	forged, err := other.Issue(ceo.ID)
+	forged, err := other.Issue(ceo)
 	if err != nil {
 		t.Fatalf("phát token giả: %v", err)
 	}

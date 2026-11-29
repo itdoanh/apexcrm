@@ -128,7 +128,7 @@ func (h *Handler) LoginGoogle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, h.logger, r, err)
 		return
 	}
-	token, err := h.tokens.Issue(user.ID)
+	token, err := h.tokens.Issue(user)
 	if err != nil {
 		writeError(w, h.logger, r, err)
 		return
