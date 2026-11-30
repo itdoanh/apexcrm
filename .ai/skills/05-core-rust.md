@@ -1,6 +1,6 @@
 # SKILL 05: CORE RUST
 
-Áp dụng cho: `apex-routing-rs`, `apex-pool-rs`, `apex-sla-rs`, `apex-notify-rs`, `apex-audit-rs`, `apex-domain-rs`, `apex-core-rs` (WASM), `apex-mobile-core` (Phase 3).
+Áp dụng cho: `apex-routing-rs`, `apex-pool-rs`, `apex-sla-rs`, `apex-audit-rs`, `apex-domain-rs`, `apex-core-rs` (WASM), `apex-mobile-core` (Phase 3).
 Đọc cùng: `03`, `07`, `08`, `09`.
 
 ## Phiên bản và công cụ

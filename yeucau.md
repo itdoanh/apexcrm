@@ -372,9 +372,10 @@ Mỗi trạng thái trong màn hình cấu hình Admin có thể gắn **một h
 2. **Tầng 2 – Domain State Mutation (Transactional Outbox Pattern):**
    - Mọi thao tác làm thay đổi dữ liệu trong PostgreSQL (duyệt tài khoản, đổi cấp bậc, sửa luật chia data, đổi trạng thái lead, sửa ghi chú, nhập tiền khách hàng, chuyển data nghỉ việc...) đều ghi 1 dòng vào bảng `outbox_audit_events` **trong cùng Transaction với nghiệp vụ** $\rightarrow$ Đảm bảo nghiệp vụ thành công là chắc chắn có Log (Zero-Omission).
    - Lưu đầy đủ `before_state` (JSON), `after_state` (JSON) và `changed_fields` để System Admin và Điều hành có thể xem **So sánh Trước/Sau (Visual JSON Diff)** trực quan.
-3. **Đường ống Lưu trữ Bất biến (Kafka $\rightarrow$ ClickHouse):**
-   - Outbox Relay đẩy sự kiện vào Kafka Topic `crm.audit.events` $\rightarrow$ Rust Audit Consumer gom lô (batch insert) ghi thẳng vào **ClickHouse** (Engine `MergeTree`, phân vùng theo tháng `PARTITION BY toYYYYMM(occurred_at)`).
+3. **Đường ống Lưu trữ Bất biến (PostgreSQL Outbox $\rightarrow$ ClickHouse):**
+   - Rust Audit Worker đọc **trực tiếp** bảng `outbox_audit_events` (cơ chế `FOR UPDATE SKIP LOCKED`), gom lô (batch insert) rồi ghi thẳng vào **ClickHouse** (Engine `MergeTree`, phân vùng theo tháng `PARTITION BY toYYYYMM(occurred_at)`). Dòng chỉ được đánh dấu `published_at` **sau khi** lô đã ghi thành công, nên không mất dòng nào.
    - **Ưu điểm vượt trội:** Nén dữ liệu gấp 8–10 lần so với PostgreSQL, không làm chậm hệ thống CRM chính, cho phép Admin lọc tìm hàng trăm triệu dòng log theo `actor_id`, `lead_id`, `action_type`, `ip_address` trong vòng dưới `200ms`, và có thể cấu hình quyền chỉ ghi (`INSERT ONLY`, cấm `UPDATE/DELETE`) để chống chỉnh sửa dấu vết.
+   - Chi tiết kỹ thuật và lý do bỏ chặng trung gian qua Kafka: `docs/11-audit-pipeline.md`.
 
 ---
 
@@ -417,7 +418,7 @@ Mỗi trạng thái trong màn hình cấu hình Admin có thể gắn **một h
 ┌──────────────────────────────────────────────────────────────────┴───────────┐
 │                   APACHE KAFKA (KRaft Mode – Event Backbone)                 │
 │  Topics: crm.leads.ingested │ crm.leads.lifecycle │ crm.pool.events          │
-│          crm.sla.triggers   │ crm.finance.ledger  │ crm.audit.events         │
+│          crm.sla.triggers   │ crm.finance.ledger  │ crm.notifications.*      │
 └──────────┬──────────────────────────┬──────────────────────────┬─────────────┘
            │                          │                          │
            ▼                          ▼                          ▼
@@ -429,6 +430,8 @@ Mỗi trạng thái trong màn hình cấu hình Admin có thể gắn **một h
 │   Pool Indexes     │     │ • SWRR Pointers    │     │ • Marketing ROI/Funnel │
 │ • Customers & ACID │     │ • JWT Blacklist    │     │ • Sales KPI Analytics  │
 │   Ledger + Outbox  │     │ • SLA Delayed ZSET │     │                        │
+│   (Audit Outbox →  │     │                    │     │                        │
+│    Rust Worker)     │     │                    │     │                        │
 └────────────────────┘     └────────────────────┘     └────────────────────────┘
            │
            ▼

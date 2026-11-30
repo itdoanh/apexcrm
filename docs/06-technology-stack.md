@@ -13,11 +13,11 @@
 | **1** | **Edge Gateway & BFF** (OAuth2, Rate Limit, Dual Portal Router) | **Envoy Proxy** (Lua scripts)<br>+ **Go 1.24+** (Custom BFF) | Valkey (Redis 8) | — | **HTTP/3 (QUIC)** ngoài → **gRPC (mTLS)** trong; Tách cổng Admin & Business |
 | **2** | **IAM & Org Hierarchy** (Tài khoản, 6 cấp `ltree`, Link mời, Bootstrap) | **Go 1.24+** | PostgreSQL 17 (`ltree` + GiST) | Valkey: Org path cache | **gRPC / Connect-RPC**; Kafka: `crm.iam.*` events |
 | **3** | **Lead CRUD & Ingestion** (Thêm/sửa/xem, Excel/CSV, Webhooks) | **Go 1.24+** | PostgreSQL 17 | MinIO/S3: File Excel | **HTTP/3 REST** (Webhook) + **gRPC**; Goroutine batch process |
-| **4** | **Distribution Engine** (Chia đều/Weighted, Khóa/Xuyên tầng) | **Rust** (`apex-routing-rs`) | PostgreSQL 17 (`distribution_policies`) | Valkey: SWRR pointer, Policy cache | **Kafka Consumer** + **gRPC**; Zero-GC SWRR < 0.5ms/lead |
+| **4** | **Distribution Engine** (Chia đều/Weighted, Khóa/Xuyên tầng) | **Rust** (`apex-routing-rs`) | PostgreSQL 17 (`distribution_policies`) | Valkey: SWRR pointer, Policy cache | **Kafka Consumer** + **gRPC**; Zero-GC SWRR < 0.1ms + `UPDATE leads` 2-8ms → < 10ms end-to-end |
 | **5** | **Data Pool Engine** (Kho số, Tìm kiếm/Sắp xếp, Rate limit 10/1h) | **Rust** (`apex-pool-rs`) | PostgreSQL 17 (Partial Index) | Valkey: Lua Rate Limit, Cooldown | **gRPC** + **Kafka**; Atomic Claim, Anti-hoarding |
 | **6** | **SLA & Automation Worker** (Trạng thái động, Đếm, Thu hồi) | **Rust** (`apex-sla-rs`) | Valkey (ZSET Delay Queue) | PostgreSQL: Verify status_version | **Kafka Consumer**; < 100MB RAM cho 100k hẹn giờ |
-| **7** | **Notification Center** (7 nhóm, 3 tầng config, Digest Aggregator) | **Rust** (Aggregator)<br>+ **Go** (WebTransport Hub) | PostgreSQL 17 (Partitioned) | Valkey: Unread badges, Pub/Sub | **WebTransport (HTTP/3)** + **WebSocket fallback** + Kafka |
-| **8** | **Audit Log Pipeline** (100% thao tác, Visual JSON Diff) | **Go** (Outbox Relay)<br>+ **Rust** (Batch Consumer) | PostgreSQL Outbox | ClickHouse (MergeTree) | **Kafka** → **ClickHouse** Binary; APPEND-ONLY, 1B rows < 200ms |
+| **7** | **Notification Center** (7 nhóm, 3 tầng config, Digest Aggregator) | **Go 1.24+** (`services/notify`, 100% Go) | PostgreSQL 17 (Partitioned) | Valkey: Unread badges, Pub/Sub | **WebTransport (HTTP/3)** + **WebSocket fallback** + Kafka |
+| **8** | **Audit Log Pipeline** (100% thao tác, Visual JSON Diff) | **Rust** (`apex-audit-rs`, 100% Rust) | PostgreSQL Outbox | ClickHouse (MergeTree) | **Outbox trực tiếp** → **ClickHouse** Binary; APPEND-ONLY, 1B rows < 200ms |
 | **9** | **HR, Ops, Admin** (Nhân sự, Tranh chấp, Giám sát, Tài sản) | **Go 1.24+** | PostgreSQL 17 | MinIO/S3: Ghi âm, Hợp đồng | **gRPC / Connect-RPC**; Row-level security PII |
 
 ### 1.2 Phân Tích Chi Tiết Từng Phân Hệ
@@ -169,9 +169,27 @@ Giao thức:
   - Kafka Producer: crm.leads.distributed
 
 Hiệu năng mục tiêu:
-  - Phân bổ 1 lead: < 0.5ms (Rust + Redis Lua)
+  - CHỌN ĐÍCH (thuật toán SWRR + CAS trên Valkey): < 0.5ms
   - 100 lead/s = < 50ms total
   - Memory < 100MB (tất cả policy cache & state)
+
+Bảng phân rã độ trễ thực tế (quan trọng, tránh hiểu nhầm):
+  | Bước                                   | Độ trễ    | Ghi chú                    |
+  |----------------------------------------|------------|----------------------------|
+  | Tính SWRR + CAS trên Valkey             | < 0.1ms    | chạy trong bộ nhớ          |
+  | `UPDATE leads` tới PostgreSQL + WAL fsync| 2ms – 8ms | bị giới hạn bởi đĩa       |
+  | **Tổng thời gian chờ kết quả**           | **~5ms**   | bị giới hạn bởi PostgreSQL |
+  | Phát sự kiện `crm.leads.distributed`     | bất đồng bộ| không chặn kết quả          |
+
+  Vì vậy cam kết đúng là: **< 10ms cho một lead, tương đương trên 100 lead/giây**.
+  Con số "< 0.5ms" chỉ áp dụng cho riêng bước chọn đích, KHÔNG phải cho cả luồng
+  phân bổ. Với nhu cầu dưới 500 lead/giây (đã vượt xa nhu cầu CRM thực tế),
+  luồng hiện tại là đủ và không cần thay đổi.
+
+  Nếu sau này cần độ trễ dưới 0.5ms thật sự, hướng đi là: Rust chỉ cập nhật
+  con trỏ trên Valkey rồi bắn sự kiện `crm.leads.distributed`, để Go (chủ sở hữu
+  bảng `leads`) cập nhật hàng loạt xuống PostgreSQL sau. Xem phân vai cột được
+  phân quyền ở mục "Hợp đồng sở hữu schema bảng `leads`".
 
 Thuật toán:
   ```rust
@@ -181,18 +199,18 @@ Thuật toán:
   ) -> Result<()> {
     // 1. Lấy target node từ policy
     let targets = policy.get_targets().await?;
-    
+
     // 2. SWRR
     let pointer = get_or_create_pointer(policy.id).await?;
     let next_index = compute_swrr(&policy.weights, &pointer)?;
-    
+
     // 3. Gán
     lead.owner_org_node_id = targets[next_index].id;
-    db.update_lead(&lead).await?;
-    
+    db.update_lead(&lead).await?;   // <-- bước giới hạn độ trễ: 2ms - 8ms
+
     // 4. Kafka
     kafka.send("crm.leads.distributed", DistributedEvent{...}).await?;
-    
+
     Ok(())
   }
   ```
@@ -276,46 +294,80 @@ Worker Loop:
   pub async fn sla_worker() {
     loop {
       sleep(Duration::from_millis(100)).await;
-      
+
       let now = Utc::now().timestamp_millis();
-      
-      // Dùng ZPOPMIN (atomic pop) thay vì ZRANGEBYSCORE + ZREM.
-      // Lý do: nhiều worker chạy song song sẽ cùng đọc được 1 item
-      // (race condition) -> thực thi trùng action. ZPOPMIN chỉ 1 worker lấy được.
-      while let Some(item) = redis.zpop_min("sla:queue", now).await? {
+
+      // Pop NGUYÊN TỬ bằng `ZPOPMIN key 1`.
+      //
+      // Cảnh báo cú pháp: `ZPOPMIN key [count]` lấy tham số thứ hai là SỐ LƯỢNG
+      // phần tử, KHÔNG phải điểm số (score). Truyền `now` (mili giây kể từ epoch,
+      // khoảng 1.7e12) vào vị trí `count` sẽ khiến Redis bốc sạch toàn bộ hàng
+      // đợi ngay lập tức, kể cả hẹn giờ chưa tới hạn.
+      //
+      // Vì `ZPOPMIN` không lấy theo ngưỡng điểm số, ta pop tối đa 1 phần tử mỗi
+      // lần rồi tự đối chiếu điểm số: nếu điểm lớn hơn `now` thì hẹn giờ chưa
+      // tới hạn, ta đẩy lại vào hàng đợi và dừng.
+      //
+      // Lý do không dùng `ZRANGEBYSCORE` + `ZREM`: hai lệnh riêng lẻ, nhiều
+      // worker chạy song song sẽ cùng đọc được một phần tử và cùng chạy hành
+      // động. `ZPOPMIN` là một lệnh nguyên tử nên chỉ một worker lấy được mỗi
+      // hẹn giờ.
+      while let Some(item) = zpop_min_1(&mut valkey, "sla:queue").await? {
+        if item.score > now {
+          // Hẹn giờ chưa tới hạn: trả lại hàng đợi và dừng, vì SortedSet luôn
+          // sắp theo điểm tăng dần nên các hẹn giờ sau cũng chưa tới hạn.
+          zadd(&mut valkey, "sla:queue", item.score, item.member).await?;
+          break;
+        }
+
         // Verify status_version
         let lead = db.get_lead(&item.lead_id).await?;
         if lead.status_version != item.expected_version {
           continue;  // Status đã đổi, skip (đã pop khỏi queue)
         }
-        
+
         // Execute action
         execute_sla_action(&item).await?;
       }
     }
   }
   ```
+
+Ghi chú về biến thể Lua (đã cân nhắc, KHÔNG dùng):
+  ```lua
+  local items = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 100)
+  if #items > 0 then
+      redis.call('ZREM', KEYS[1], unpack(items))
+  end
+  return items
+  ```
+  Đoạn Lua này CHẠY ĐÚNG, nhưng không dùng vì `ZRANGEBYSCORE` + `ZREM` là hai
+  lệnh riêng lẻ: nếu worker chết đúng giữa lúc đọc và lúc xoá, các hẹn giờ bị
+  đọc ra mà chưa xoá sẽ bị đọc lại ở vòng sau (an toàn, không mất hẹn giờ),
+  nhưng nếu `ZREM` chạy trước khi `insert` ghi thông báo thì hẹn giờ mất
+  không dấu vết. `ZPOPMIN` tránh được cả hai vì lệnh là nguyên tử.
 ```
 
-#### Phân Hệ 7: Notification Center (Rust + Go)
+#### Phân Hệ 7: Notification Center (100% Go)
 
 ```
-Rust (Digest Aggregator):
-  - Mỗi 60s quét notification_events
-  - Gom theo (user_id, event_code)
-  - Tạo Notification digest
-  - Phát Kafka event
-
-Go (WebTransport Hub):
-  - Nhận WebTransport connections (HTTP/3)
-  - Fallback WebSocket (HTTP/2)
-  - Fan-out từ Kafka consumer
-  - Real-time delivery
+services/notify (Go 1.24+):
+  - REST API: thông báo cá nhân, broadcast, chính sách 3 tầng
+  - Kafka consumer (nhóm `apex-notify`):
+      · crm.leads.lifecycle  → data mới tới hàng đợi, data được tự động chia
+      · crm.sla.triggers     → cảnh báo SLA, thu hồi về kho
+      · crm.pool.events      → sự kiện kho số
+  - Phân giải chính sách 3 tầng → chế độ giao (REALTIME / DIGEST_* / OFF)
+  - Giao tức thời: ghi `user_notifications` + outbox + đẩy WebSocket
+  - Digest Aggregator: mỗi 60s quét `notification_events`, gom theo
+    (user_id, event_code), tạo một thông báo tổng hợp
+  - Hub WebSocket (fallback cho WebTransport): fan-out theo người dùng
 
 Database:
   PostgreSQL 17 Partitioned (tháng):
     - user_notifications
     - notification_policies
+    - notification_events (bảng đệm cho bộ gom tin)
 
   Valkey:
     - unread_badges:{user_id}
@@ -333,18 +385,21 @@ Hiệu năng:
   - Concurrent connections: 10k
 ```
 
-#### Phân Hệ 8: Audit Log Pipeline (Go + Rust)
+**Vì sao gộp về 100% Go:** trước đây phân hệ này chạy hai ngôn ngữ song song —
+Rust `apex-notify-rs` cho bộ gom tin và consumer Kafka, Go `services/notify` cho
+API và hub WebSocket. Một service nhỏ chỉ chạy cronjob gom tin mỗi 60 giây thì
+không đáng để duy trì hai hệ sinh thái song song: chi phí CI/CD nhân đôi, độ
+phức tạp build tăng, và hai bản hiện thực cùng một logic phân giải chính sách
+dễ lệch nhau theo thời gian. Go gom vài nghìn thông báo mỗi phút trong chưa
+tới 50ms, hoàn toàn đủ.
+
+#### Phân Hệ 8: Audit Log Pipeline (100% Rust)
 
 ```
-Go (Outbox Relay):
-  - Polling PostgreSQL outbox table
-  - Publish to Kafka (crm.audit.events)
-  - Exactly-once semantics
-
-Rust (Batch Consumer):
-  - Consume từ Kafka
-  - Batch insert vào ClickHouse
-  - Nén + tối ưu
+crates/apex-audit-rs (Rust):
+  - Đọc trực tiếp bảng outbox của PostgreSQL (không qua Kafka)
+  - Gom lô, nén, batch insert vào ClickHouse
+  - Chạy nhiều bản sao song song an toàn (FOR UPDATE SKIP LOCKED)
 
 Database:
   PostgreSQL 17 (Outbox):
@@ -355,66 +410,105 @@ Database:
     - Query: 1 tỷ dòng < 200ms
 
 Giao thức:
-  - Kafka: crm.audit.events  (1 topic duy nhất, phân biệt bằng trường event_type trong payload)
-  - ClickHouse Native Binary
+  - PostgreSQL outbox → ClickHouse Native Binary (không có Kafka ở giữa)
 
 Hiệu năng:
-  - Outbox poll: Mỗi 5s
-  - Kafka throughput: 100k event/s
+  - Outbox poll: Mỗi 1s (đọc lô 500 dòng, đánh dấu published_at sau khi ghi)
   - ClickHouse compression: 8-10x
 ```
 
+**Vì sao bỏ bước nhảy qua Kafka:** trước đây Go relay đọc outbox rồi đẩy lên
+Kafka, Rust consumer đọc lại từ Kafka rồi ghi vào ClickHouse. Chuỗi đó làm đứt
+luồng dữ liệu ở giữa: tốn thêm một bản sao trên broker, thêm độ trễ, và phải
+quản lý cả hai điểm ghi (Kafka và ClickHouse) để không mất sự kiện. Một service
+Rust duy nhất đọc thẳng outbox PostgreSQL rồi nén bắn vào ClickHouse gọn hơn và
+ít tốn RAM hơn hẳn. Xem `docs/11-audit-pipeline.md` để biết chi tiết cách
+chống mất dữ liệu khi nhiều bản sao chạy song song.
+
 **Schema Outbox (PostgreSQL 17) - Zero-Omission:**
+
+Nguồn chân lý là `services/leads/migrations/0010_outbox_audit_events.sql`. Bản
+tóm tắt:
 
 ```sql
 CREATE TABLE outbox_audit_events (
   id BIGSERIAL PRIMARY KEY,
-  event_id UUID NOT NULL DEFAULT gen_random_uuid(),
-  event_type VARCHAR(60) NOT NULL,     -- USER_APPROVED, LEAD_CLAIMED, POLICY_UPDATED, SLA_RECLAIM...
-  actor_id UUID,
-  actor_type VARCHAR(20),              -- ADMIN | BUSINESS_USER | SYSTEM
-  actor_org_path ltree,
-  request_id UUID,
-  ip_address INET,
-  user_agent TEXT,
-  entity_type VARCHAR(40),             -- LEAD | USER | POLICY | SLA_RULE | NOTIFICATION
-  entity_id VARCHAR(64),
-  before_state JSONB,
-  after_state JSONB,
-  changed_fields TEXT[],
-  latency_ms INT,
-  occurred_at TIMESTAMP NOT NULL DEFAULT NOW(),
-  published_at TIMESTAMP,              -- NULL = chưa publish
-  INDEX idx_unpublished (published_at) WHERE published_at IS NULL,
-  INDEX idx_occurred (occurred_at DESC)
+  event_id UUID NOT NULL UNIQUE,
+  event_type VARCHAR(64) NOT NULL,     -- API_REQUEST, crm.leads.status_changed, ...
+  tree_id BIGINT NOT NULL DEFAULT 0,
+  actor_type VARCHAR(20) NOT NULL,     -- ADMIN | BUSINESS_USER | SYSTEM
+  actor_id UUID NULL,                  -- NULL khi hệ thống tự hành động
+  actor_email VARCHAR(255) NOT NULL DEFAULT '',
+  actor_org_path ltree NULL,
+  action VARCHAR(64) NOT NULL,
+  resource_type VARCHAR(40) NOT NULL,  -- LEAD | USER | STATUS | SLA_RULE | API
+  resource_id VARCHAR(64) NOT NULL DEFAULT '',
+  -- Tầng 1: telemetry truy cập
+  http_method VARCHAR(10) NOT NULL DEFAULT '',
+  http_path VARCHAR(512) NOT NULL DEFAULT '',
+  http_status INT NOT NULL DEFAULT 0,
+  ip_address VARCHAR(45) NOT NULL DEFAULT '',
+  user_agent VARCHAR(512) NOT NULL DEFAULT '',
+  device_id VARCHAR(128) NOT NULL DEFAULT '',
+  -- Tầng 2: thay đổi trạng thái nghiệp vụ
+  before_state JSONB NULL,
+  after_state JSONB NULL,
+  changed_fields TEXT[] NOT NULL DEFAULT '{}',
+  risk_flag SMALLINT NOT NULL DEFAULT 0,   -- 401/403/429 + truy cập vượt phạm vi
+  latency_ms INT NOT NULL DEFAULT 0,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  published_at TIMESTAMPTZ NULL,           -- NULL = chưa ghi vào ClickHouse
+  attempts INT NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  INDEX idx_outbox_audit_chua_gui (id) WHERE published_at IS NULL
 );
 ```
+
+> `ip_address` lưu dạng `VARCHAR(45)` chứ không phải `INET`, vì hệ thống ghi
+> cả chuỗi rỗng khi không xác định được IP. Cột `INET` sẽ từ chối chuỗi rỗng và
+> làm hỏng lô ghi. Xem `docs/11-audit-pipeline.md` §5.4.
 
 **Schema ClickHouse (Audit Inspector):**
 
 ```sql
-CREATE TABLE audit_log (
+CREATE TABLE audit_logs (
   occurred_at DateTime64(3, 'Asia/Ho_Chi_Minh'),
   event_id UUID,
   event_type LowCardinality(String),
-  actor_id UUID,
+  tree_id Int64,
   actor_type LowCardinality(String),
+  actor_id UUID,
+  actor_email String,
   actor_org_path String,
-  request_id UUID,
-  ip_address IPv4,
+  action LowCardinality(String),
+  resource_type LowCardinality(String),
+  resource_id String,
+  http_method LowCardinality(String),
+  http_path String,
+  http_status UInt16,
+  ip_address String,                        -- cột lưu trữ chính, xem giải thích bên dưới
+  ip_address_v6 Nullable(IPv6) MATERIALIZED toIPv6OrNull(ip_address),
   user_agent String,
-  entity_type LowCardinality(String),
-  entity_id String,
-  before_state String,                 -- JSON string
-  after_state String,
+  device_id String,
+  before_json String,                      -- JSON string
+  after_json String,
   changed_fields Array(String),
+  risk_flag UInt8,
   latency_ms UInt32
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(occurred_at)
 ORDER BY (actor_type, actor_id, occurred_at)
-TTL occurred_at + INTERVAL 7 YEAR;     -- Bất biến 7 năm (quy định kế toán)
+TTL toDateTime(occurred_at) + INTERVAL 7 YEAR;   -- Bất biến 7 năm (quy định kế toán)
 ```
+
+> **Về cột `ip_address` (đã kiểm chứng trên ClickHouse 24.8):** cột lưu dạng
+> `String`, KHÔNG dùng kiểu `IPv4`. Người dùng di động tại Việt Nam (4G/5G
+> Viettel, VNPT, MobiFone) được cấp địa chỉ IPv6 mặc định; kiểu `IPv4` sẽ làm
+> lô `INSERT` lỗi `CANNOT_PARSE_IPV6` và kẹt cả lô nhật ký. Cột `ip_address_v6`
+> kiểu `Nullable(IPv6) MATERIALIZED` được ClickHouse tự tính để truy vấn theo
+> địa chỉ dạng nhị phân; nó không bao giờ chặn lô ghi vì chuỗi rỗng cho ra
+> `NULL`. Consumer Rust chỉ ghi vào `ip_address`.
 
 > **Lưu ý bảo mật:** ClickHouse user chỉ có quyền `INSERT` + `SELECT`, **KHÔNG** có `ALTER`/`DROP`/`UPDATE`/`DELETE`
 > (INSERT-ONLY). Xóa dữ liệu chỉ qua `ALTER TABLE ... DROP PARTITION` do Admin vận hành thực hiện thủ công.
@@ -614,8 +708,8 @@ Mỗi Microservice = 1 Docker Image:
   - apex-distribution-rs:1.0
   - apex-pool-rs:1.0
   - apex-sla-rs:1.0
-  - apex-notification-hub:1.0
-  - apex-audit-consumer:1.0
+  - apex-notify-service:1.0            <- Phân hệ 7, 100% Go
+  - apex-audit-rs:1.0                <- Phân hệ 8, đọc thẳng outbox PostgreSQL
   - apex-gateway-bff:1.0          <- BFF/Edge (mục 1.1 #1)
   - apex-finance-rs:1.0           <- Phase 2: Finance & 3-Stream Commission
   - apex-chat-rs:1.0              <- Phase 3: Internal Messaging

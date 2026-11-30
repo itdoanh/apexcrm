@@ -14,8 +14,8 @@ Giữ ranh giới giữa các phân hệ đúng như `yeucau.md` §5 và `docs/0
 | Distribution Engine | Rust | `crates/apex-routing-rs/` |
 | Data Pool Engine | Rust | `crates/apex-pool-rs/` |
 | SLA và Automation | Rust | `crates/apex-sla-rs/` |
-| Notification Center | Rust (Aggregator) và Go (WebTransport Hub) | `crates/apex-notify-rs/`, `services/notification-hub/` |
-| Audit Log | Go (Outbox Relay) và Rust (Batch Consumer) | `services/audit-outbox/`, `crates/apex-audit-rs/` |
+| Notification Center | Go | `services/notify/` |
+| Audit Log | Rust | `crates/apex-audit-rs/` |
 | HR, Ops, Admin | Go | `services/hr-ops/` |
 | Frontend | React 19, TypeScript | `web/` |
 | Logic dùng chung | Rust | `crates/apex-domain-rs/` |
@@ -27,7 +27,7 @@ Thư mục này là đề xuất ban đầu. Khi tạo phân hệ mới phải g
 1. **Mỗi phân hệ sở hữu dữ liệu của mình.** Phân hệ khác chỉ đọc qua gRPC, không truy cập thẳng bảng của phân hệ khác.
 2. **Giao tiếp.** Trong nội bộ: gRPC có mTLS, hợp đồng Protobuf quản lý bằng Buf. Ra ngoài: Connect-RPC hoặc REST theo OpenAPI.
 3. **Sự kiện.** Kafka topic theo mẫu `crm.<phân_hệ>.<sự_kiện>` (ví dụ `crm.iam.user_activated`, `crm.leads.ingested`). Mọi event có `event_id`, `occurred_at`, `schema_version`.
-4. **Audit.** Mọi thay đổi nghiệp vụ ghi vào `outbox_audit_events` trong cùng transaction với dữ liệu nghiệp vụ. Không ghi audit sau khi commit.
+4. **Audit.** Mọi thay đổi nghiệp vụ ghi vào `outbox_audit_events` trong cùng transaction với dữ liệu nghiệp vụ. Không ghi audit sau khi commit. Đường ống nhật ký đi thẳng từ outbox PostgreSQL sang ClickHouse, không qua Kafka (`docs/11-audit-pipeline.md`).
 5. **Logic thuật toán chỉ có một bản.** SWRR, chuẩn hóa SĐT, tính hoa hồng nằm trong `apex-domain-rs`. Backend Rust và WASM cho frontend cùng biên dịch từ crate này. Không viết lại bằng JavaScript.
 6. **Tiền và tỷ lệ dùng số thập phân chính xác.** Rust dùng `rust_decimal`. Go dùng kiểu decimal có độ chính xác cố định hoặc số nguyên đơn vị nhỏ nhất. Không dùng `float64` và `number` của JavaScript cho tiền.
 7. **Thời gian lưu UTC.** Hiển thị theo múi giờ `Asia/Ho_Chi_Minh`.
