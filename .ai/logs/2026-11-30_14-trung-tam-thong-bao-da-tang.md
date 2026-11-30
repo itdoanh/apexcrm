@@ -290,3 +290,22 @@ phiên bản với các crate khác trong workspace. Đây là service đầu ti
 - **Chưa có seed chính sách mặc định.** Chưa có lệnh tạo sẵn chính sách tầng 1
   (mặc định toàn hệ thống). Cần quyết định nội dung mặc định trước khi seed.
 
+## 7. Commit và đồng bộ remote
+
+| Mục | Kết quả |
+|---|---|
+| Commit trên `main` | `3a2b8af` — `feat(notify): triển khai Trung tâm Thông báo Đa tầng` (44 file, 8243 dòng thêm) |
+| Danh tính commit | `itdoanh <157219955+itdoanh@users.noreply.github.com>` — khớp yêu cầu remote `itdoanh` |
+| Commit `public` | `fd2392e` — `Đồng bộ từ main (3a2b8af): ...`, đứng tên `apexfintech` |
+| Đẩy `itdoanh` | `main:main` → thành công (`git ls-remote itdoanh main` = `3a2b8af`) |
+| Đẩy `apexfintech` | `public:main` → thành công (`git ls-remote apexfintech main` = `fd2392e`) |
+| Working tree | Sạch sau khi đồng bộ |
+
+Trước khi đẩy đã chạy `python scripts/sync_remotes.py --dry-run` để xác nhận cây
+lọc gồm 225 file, có đủ toàn bộ `services/notify` và `crates/apex-notify-rs`, và
+không chứa `.ai/`, `.cursor/`, `AGENTS.md`, `docs/PENDING-QUESTIONS.md`,
+`docs/PENDING-QUESTIONS-DE-XUAT.md`.
+
+Ngoài ra đã chuẩn hoá `crates/Cargo.toml` từ CRLF về LF trước khi commit để khớp
+`.gitattributes`.
+
