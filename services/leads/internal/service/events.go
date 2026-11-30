@@ -23,10 +23,6 @@ const (
 	// TopicRevenue là topic sự kiện doanh thu khách hàng. Động cơ hoa hồng 3
 	// nguồn nghe topic này để tính Hoa hồng Nguồn 2 và Hoa hồng Nguồn 3.
 	TopicRevenue = "crm.revenue.events"
-	// TopicAudit là topic sự kiện kiểm toán. Đường ống nhật ký bất biến của
-	// `yeucau.md` §4: relay đẩy sự kiện vào đây, consumer Rust `apex-audit-rs`
-	// gom lô rồi ghi vào ClickHouse.
-	TopicAudit = "crm.audit.events"
 
 	EventLeadCreated = "crm.leads.lead_created"
 	EventLeadUpdated = "crm.leads.lead_updated"
@@ -43,7 +39,7 @@ const (
 // có sự kiện ghi vào `outbox_events` đều phải được khai báo ở đây. Thiếu một topic
 // thì sự kiện nằm lại trong outbox mà không bao giờ tới broker.
 func EventTopics() []string {
-	return []string{TopicLifecycle, TopicPool, TopicSLA, TopicRevenue, TopicAudit}
+	return []string{TopicLifecycle, TopicPool, TopicSLA, TopicRevenue}
 }
 
 // OutboxEvent là sự kiện được ghi vào outbox trong cùng transaction với nghiệp vụ.

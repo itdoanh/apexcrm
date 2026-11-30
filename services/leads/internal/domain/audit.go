@@ -102,9 +102,9 @@ type AuditEvent struct {
 	OccurredAt time.Time
 }
 
-// AuditPayload là phong bì sự kiện gửi lên Kafka topic `crm.audit.events`.
+// AuditPayload là phong bì JSON của một sự kiện kiểm toán.
 //
-// Định dạng này là hợp đồng giữa Go (producer) và Rust (consumer `apex-audit-rs`).
+// Định dạng này là hợp đồng giữa Go (producer) và Rust (`apex-audit-rs`).
 // Hai bên cùng đọc một định dạng, nên thay đổi ở đây phải sửa cả hai cùng lúc.
 //
 // Trường rỗng được bỏ khỏi JSON để bản ghi ClickHouse nhỏ gọn hơn.
@@ -134,7 +134,10 @@ type AuditPayload struct {
 	Extra         map[string]string `json:"extra,omitempty"`
 }
 
-// Payload chuyển sự kiện thành phong bì JSON gửi lên Kafka.
+// Payload chuyển sự kiện thành phong bì JSON.
+//
+// Phong bì này dùng cho việc trích xuất nhật ký ra ngoài (tra cứu, trích xuất
+// báo cáo), không phải để truyền qua broker.
 func (e AuditEvent) Payload() ([]byte, error) {
 	body, err := json.Marshal(AuditPayload{
 		EventID:       e.EventID,

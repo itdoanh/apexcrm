@@ -1,26 +1,28 @@
-//! Lệnh chạy consumer kiểm toán: nghe `crm.audit.events` rồi gom lô ghi vào ClickHouse.
+//! Lệnh chạy đường ống nhật ký kiểm toán: đọc thẳng outbox PostgreSQL rồi gom
+//! lô ghi vào ClickHouse.
 //!
 //! Cấu hình lấy từ biến môi trường:
+//! - `AUDIT_DATABASE_URL`: chuỗi kết nối PostgreSQL chứa bảng `outbox_audit_events`.
 //! - `AUDIT_CLICKHOUSE_URL`: địa chỉ ClickHouse, ví dụ `http://127.0.0.1:58123`.
 //! - `AUDIT_CLICKHOUSE_USER`: tài khoản ghi, mặc định `apex_audit_writer`.
 //! - `AUDIT_CLICKHOUSE_PASSWORD`: mật khẩu của tài khoản ghi.
 //! - `AUDIT_CLICKHOUSE_DATABASE`: database chứa bảng, mặc định `audit`.
-//! - `AUDIT_KAFKA_BROKERS`: broker Kafka, cách nhau bằng dấu phẩy.
-//! - `AUDIT_KAFKA_GROUP`: nhóm consumer. Mặc định `apex-audit`.
-//! - `AUDIT_TOPIC`: topic kiểm toán. Mặc định `crm.audit.events`.
 //! - `AUDIT_BATCH_SIZE`: số dòng tối đa trong một lô. Mặc định 500.
-//! - `AUDIT_FLUSH_INTERVAL_MS`: thời gian chờ tối đa trước khi ghi lô. Mặc định 2000.
+//! - `AUDIT_POLL_INTERVAL_MS`: chu kỳ quét outbox. Mặc định 1000.
+//!
+//! Không còn biến `AUDIT_KAFKA_BROKERS`: đường ống đọc thẳng PostgreSQL nên
+//! không có chặng trung gian qua broker. Xem `docs/11-audit-pipeline.md`.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use apex_audit_rs::batch::ClickHouseWriter;
-use apex_audit_rs::consumer::{CauHinh, NHOM_CONSUMER, TOPIC_KIEM_TOAN, chay};
+use apex_audit_rs::outbox::{BoDocOutbox, CauHinh, ket_noi_pool};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     if let Err(err) = chay_lien_tuc().await {
-        eprintln!("consumer kiểm toán dừng lỗi: {err}");
+        eprintln!("đường ống nhật ký kiểm toán dừng lỗi: {err}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -39,18 +41,12 @@ async fn chay_lien_tuc() -> Result<(), Box<dyn std::error::Error>> {
     let password = env_bat_buoc("AUDIT_CLICKHOUSE_PASSWORD")?;
     let database = env_mac_dinh("AUDIT_CLICKHOUSE_DATABASE", "audit");
 
-    let brokers = env_bat_buoc("AUDIT_KAFKA_BROKERS")?
-        .split(',')
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<String>>();
-    if brokers.is_empty() {
-        return Err("AUDIT_KAFKA_BROKERS không có broker nào hợp lệ".into());
-    }
+    let db_url = env_bat_buoc("AUDIT_DATABASE_URL")?;
+    let pool = ket_noi_pool(&db_url)
+        .await
+        .map_err(|err| format!("kết nối PostgreSQL outbox kiểm toán: {err}"))?;
 
-    let mut cfg = CauHinh::mac_dinh(brokers);
-    cfg.nhom = env_mac_dinh("AUDIT_KAFKA_GROUP", NHOM_CONSUMER);
-    cfg.topic = env_mac_dinh("AUDIT_TOPIC", TOPIC_KIEM_TOAN);
+    let mut cfg = CauHinh::default();
     if let Ok(raw) = std::env::var("AUDIT_BATCH_SIZE") {
         let n: usize = raw
             .trim()
@@ -61,25 +57,29 @@ async fn chay_lien_tuc() -> Result<(), Box<dyn std::error::Error>> {
         }
         cfg.kich_thuoc_lo = n;
     }
-    if let Ok(raw) = std::env::var("AUDIT_FLUSH_INTERVAL_MS") {
+    if let Ok(raw) = std::env::var("AUDIT_POLL_INTERVAL_MS") {
         let ms: u64 = raw
             .trim()
             .parse()
-            .map_err(|_| "AUDIT_FLUSH_INTERVAL_MS phải là số nguyên dương")?;
-        cfg.thoi_gian_cho = Duration::from_millis(ms);
+            .map_err(|_| "AUDIT_POLL_INTERVAL_MS phải là số nguyên dương")?;
+        if ms == 0 {
+            return Err("AUDIT_POLL_INTERVAL_MS phải lớn hơn 0".into());
+        }
+        cfg.chu_ky_quet = Duration::from_millis(ms);
     }
 
     let writer = ClickHouseWriter::new(&url, &user, &password, &database)?;
     writer.kiem_tra().await?;
+    let bo_doc = BoDocOutbox::moi(pool, cfg);
     tracing::info!(
         clickhouse = %url,
         database = %database,
-        nhom = %cfg.nhom,
-        topic = %cfg.topic,
-        "consumer kiểm toán đã sẵn sàng"
+        kich_thuoc_lo = bo_doc.cau_hinh().kich_thuoc_lo,
+        chu_ky_quet_ms = bo_doc.cau_hinh().chu_ky_quet.as_millis(),
+        "đường ống nhật ký kiểm toán đã sẵn sàng"
     );
 
-    chay(&cfg, &writer).await?;
+    bo_doc.chay(&writer).await?;
     Ok(())
 }
 

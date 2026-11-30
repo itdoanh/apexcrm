@@ -81,15 +81,9 @@ func run(logger *slog.Logger) error {
 			logger.Error("relay outbox dừng lỗi", "error", err)
 		}
 	}()
-	// Relay nhật ký kiểm toán: đẩy dòng `outbox_audit_events` lên topic
-	// `crm.audit.events` để consumer Rust `apex-audit-rs` ghi vào ClickHouse.
-	auditSource := repository.NewAuditSource(store)
-	go func() {
-		err := relay.Run(ctx, auditSource, kpub.Publish, relay.Config{BatchSize: 500, Interval: time.Second}, logger)
-		if err != nil {
-			logger.Error("relay nhật ký kiểm toán dừng lỗi", "error", err)
-		}
-	}()
+	// Nhật ký kiểm toán KHÔNG đi qua Kafka. Bảng `outbox_audit_events` được đọc
+	// trực tiếp bởi crate Rust `apex-audit-rs` (đường ống PostgreSQL → ClickHouse
+	// không có chặng trung gian). Xem `docs/11-audit-pipeline.md`.
 
 	clk := clock.System{}
 	cipher, err := crypto.NewCipher(cfg.PhoneEncKey)

@@ -9,8 +9,9 @@
 //     `outbox_audit_events` TRONG CÙNG transaction với nghiệp vụ, kèm
 //     `before_state`, `after_state` và `changed_fields`.
 //
-// Cả hai tầng đều đi qua cùng một topic Kafka `crm.audit.events`, nên consumer
-// Rust (`apex-audit-rs`) chỉ cần hiểu một định dạng.
+// Cả hai tầng đều ghi vào cùng một bảng outbox `outbox_audit_events`, và bảng đó
+// được crate Rust `apex-audit-rs` đọc thẳng rồi gom lô ghi vào ClickHouse. Không
+// có chặng trung gian qua Kafka. Xem `docs/11-audit-pipeline.md`.
 package audit
 
 import (
@@ -22,12 +23,6 @@ import (
 	"github.com/apexfintech/crm/services/leads/internal/domain"
 	"github.com/apexfintech/crm/services/leads/internal/platform/ids"
 )
-
-// Topic là topic Kafka chứa toàn bộ sự kiện kiểm toán.
-//
-// `docs/06` phân hệ 8 quy định đúng một topic duy nhất, phân biệt sự kiện bằng
-// trường `event_type` trong phong bì.
-const Topic = "crm.audit.events"
 
 // EventTypes của tầng 1 (telemetry truy cập).
 const (

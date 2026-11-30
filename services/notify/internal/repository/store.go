@@ -28,6 +28,14 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+// Pool trả connection pool gốc.
+//
+// Hàm này dùng cho kiểm thử tích hợp cần truy vấn trực tiếp để kiểm chứng
+// trạng thái thật trong database.
+func (s *Store) Pool() *pgxpool.Pool {
+	return s.pool
+}
+
 // WithTx chạy fn trong một transaction. Lỗi từ fn sẽ rollback toàn bộ.
 func (s *Store) WithTx(ctx context.Context, fn func(tx service.Tx) error) error {
 	tx, err := s.pool.Begin(ctx)
@@ -565,6 +573,145 @@ func (t *txStore) InsertOutbox(ctx context.Context, ev service.OutboxEvent) erro
 		 ON CONFLICT (event_id) DO NOTHING`,
 		ev.EventID, ev.EventType, ev.Topic, ev.PartitionKey, string(ev.Payload))
 	return mapErr("ghi outbox", err)
+}
+
+// InsertDigestEvent ghi một sự kiện vào bảng đệm cho bộ gom tin.
+func (t *txStore) InsertDigestEvent(ctx context.Context, eventCode, userID, orgPath string, data map[string]any, now time.Time) error {
+	body, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("mã hóa dữ liệu sự kiện: %w", err)
+	}
+	_, err = t.tx.Exec(ctx,
+		`INSERT INTO notification_events
+		    (event_code, user_id, org_path, event_data, event_timestamp)
+		 VALUES ($1, $2::uuid, NULLIF($3, '')::text::ltree, $4::jsonb, $5)`,
+		eventCode, userID, orgPath, string(body), now)
+	return mapErr("ghi sự kiện chờ gom", err)
+}
+
+// PendingDigestGroups liệt kê các nhóm sự kiện chờ gom.
+//
+// Chỉ trả về nhóm có ít nhất một sự kiện chưa gom và chưa bị bỏ qua. Tham số
+// `eventCode` rỗng nghĩa là không lọc theo mã sự kiện.
+func (t *txStore) PendingDigestGroups(ctx context.Context, since time.Time, eventCode string) ([]service.DigestGroup, error) {
+	args := []any{since}
+	query := `SELECT DISTINCT event_code, user_id::text, COALESCE(org_path::text, '')
+	            FROM notification_events
+	           WHERE aggregated_into_notification_id IS NULL
+	             AND discarded_at IS NULL
+	             AND event_timestamp >= $1`
+	if eventCode != "" {
+		args = append(args, eventCode)
+		query += fmt.Sprintf(` AND event_code = $%d`, len(args))
+	}
+	query += ` ORDER BY event_code, user_id`
+
+	rows, err := t.tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr("đọc nhóm sự kiện chờ gom", err)
+	}
+	defer rows.Close()
+
+	var out []service.DigestGroup
+	for rows.Next() {
+		var g service.DigestGroup
+		if err := rows.Scan(&g.EventCode, &g.RecipientUserID, &g.OrgPath); err != nil {
+			return nil, mapErr("quét nhóm sự kiện chờ gom", err)
+		}
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr("duyệt nhóm sự kiện chờ gom", err)
+	}
+	return out, nil
+}
+
+// DigestEvents đọc các sự kiện chờ gom của một nhóm trong khoảng thời gian.
+func (t *txStore) DigestEvents(ctx context.Context, group service.DigestGroup, since time.Time) ([]service.DigestEvent, error) {
+	rows, err := t.tx.Query(ctx,
+		`SELECT id, event_code, user_id::text, COALESCE(org_path::text, ''), event_timestamp, event_data
+		   FROM notification_events
+		  WHERE user_id = $1::uuid
+		    AND event_code = $2
+		    AND aggregated_into_notification_id IS NULL
+		    AND discarded_at IS NULL
+		    AND event_timestamp >= $3
+		  ORDER BY event_timestamp, id`,
+		group.RecipientUserID, group.EventCode, since)
+	if err != nil {
+		return nil, mapErr("đọc sự kiện chờ gom", err)
+	}
+	defer rows.Close()
+
+	var out []service.DigestEvent
+	for rows.Next() {
+		var e service.DigestEvent
+		var data []byte
+		if err := rows.Scan(&e.ID, &e.EventCode, &e.RecipientUserID, &e.OrgPath, &e.Timestamp, &data); err != nil {
+			return nil, mapErr("quét sự kiện chờ gom", err)
+		}
+		if err := json.Unmarshal(data, &e.Data); err != nil {
+			return nil, mapErr("giải mã dữ liệu sự kiện chờ gom", err)
+		}
+		if e.Data == nil {
+			e.Data = map[string]any{}
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr("duyệt sự kiện chờ gom", err)
+	}
+	return out, nil
+}
+
+// MarkDigestAggregated đánh dấu sự kiện đã được gom vào một thông báo.
+func (t *txStore) MarkDigestAggregated(ctx context.Context, group service.DigestGroup, notificationID string) error {
+	_, err := t.tx.Exec(ctx,
+		`UPDATE notification_events
+		    SET aggregated_into_notification_id = $3::uuid
+		  WHERE user_id = $1::uuid
+		    AND event_code = $2
+		    AND aggregated_into_notification_id IS NULL
+		    AND discarded_at IS NULL`,
+		group.RecipientUserID, group.EventCode, notificationID)
+	return mapErr("đánh dấu sự kiện đã gom", err)
+}
+
+// MarkDigestDiscarded đánh dấu sự kiện bị bỏ qua vì chế độ giao là OFF.
+//
+// Đánh dấu này tránh cho bộ quét quét lại vô hạn sự kiện đó.
+func (t *txStore) MarkDigestDiscarded(ctx context.Context, group service.DigestGroup) error {
+	_, err := t.tx.Exec(ctx,
+		`UPDATE notification_events
+		    SET discarded_at = NOW()
+		  WHERE user_id = $1::uuid
+		    AND event_code = $2
+		    AND aggregated_into_notification_id IS NULL
+		    AND discarded_at IS NULL`,
+		group.RecipientUserID, group.EventCode)
+	return mapErr("đánh dấu sự kiện bị bỏ qua", err)
+}
+
+// InsertNotification ghi một thông báo cá nhân mới và cập nhật bộ đếm chưa đọc.
+//
+// Hai thao tác nằm trong cùng transaction nên bộ đếm không bao giờ lệch với
+// dữ liệu thật.
+func (t *txStore) InsertNotification(ctx context.Context, n domain.Notification, now time.Time) error {
+	payload, err := json.Marshal(n.Payload)
+	if err != nil {
+		return fmt.Errorf("mã hóa payload thông báo: %w", err)
+	}
+	_, err = t.tx.Exec(ctx,
+		`INSERT INTO user_notifications
+		    (id, recipient_user_id, category, event_code, priority, title, summary,
+		     payload_json, is_read, read_at, is_pinned, created_at)
+		 VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::jsonb, FALSE, NULL, $9, $10)`,
+		n.ID, n.RecipientUserID, n.Category, n.EventCode, n.Priority, n.Title, n.Summary,
+		string(payload), n.IsPinned, now)
+	if err != nil {
+		return mapErr("ghi thông báo", err)
+	}
+	return t.adjustUnreadCount(ctx, n, false)
 }
 
 // ProcessBatch lấy tối đa limit sự kiện chưa gửi, gửi qua publish rồi cập nhật trạng thái.

@@ -53,6 +53,22 @@ type Tx interface {
 	PolicyCandidates(ctx context.Context, eventCode, userID, orgPath string) ([]domain.PolicyCandidate, error)
 	// InsertOutbox ghi sự kiện vào outbox trong cùng transaction với nghiệp vụ.
 	InsertOutbox(ctx context.Context, ev OutboxEvent) error
+
+	// InsertDigestEvent ghi một sự kiện vào bảng đệm cho bộ gom tin.
+	InsertDigestEvent(ctx context.Context, eventCode, userID, orgPath string, data map[string]any, now time.Time) error
+	// PendingDigestGroups liệt kê các nhóm sự kiện chờ gom.
+	//
+	// Mỗi nhóm là một cặp (mã sự kiện, người nhận). Chỉ những sự kiện chưa
+	// được gom và chưa bị bỏ qua mới được trả về.
+	PendingDigestGroups(ctx context.Context, since time.Time, eventCode string) ([]DigestGroup, error)
+	// DigestEvents đọc các sự kiện chờ gom của một nhóm trong khoảng thời gian.
+	DigestEvents(ctx context.Context, group DigestGroup, since time.Time) ([]DigestEvent, error)
+	// MarkDigestAggregated đánh dấu sự kiện đã được gom vào một thông báo.
+	MarkDigestAggregated(ctx context.Context, group DigestGroup, notificationID string) error
+	// MarkDigestDiscarded đánh dấu sự kiện bị bỏ qua vì chế độ giao là OFF.
+	MarkDigestDiscarded(ctx context.Context, group DigestGroup) error
+	// InsertNotification ghi một thông báo cá nhân mới và cập nhật bộ đếm chưa đọc.
+	InsertNotification(ctx context.Context, n domain.Notification, now time.Time) error
 }
 
 // BadgeCache lưu bộ đếm chưa đọc trên Valkey để badge mở trong dưới 1 mili giây.
@@ -97,4 +113,30 @@ type OutboxEvent struct {
 	Topic        string
 	PartitionKey string
 	Payload      []byte
+}
+
+// DigestGroup là một nhóm sự kiện chờ gom, gồm một mã sự kiện và một người nhận.
+type DigestGroup struct {
+	// EventCode là mã sự kiện thông báo.
+	EventCode string
+	// RecipientUserID là người nhận.
+	RecipientUserID string
+	// OrgPath là đường dẫn tổ chức của người nhận, dùng để phân giải chính sách tầng 2.
+	OrgPath string
+}
+
+// DigestEvent là một sự kiện đơn lẻ trong nhóm chờ gom.
+type DigestEvent struct {
+	// ID là khóa dòng trong bảng `notification_events`.
+	ID int64
+	// EventCode là mã sự kiện thông báo.
+	EventCode string
+	// RecipientUserID là người nhận.
+	RecipientUserID string
+	// OrgPath là đường dẫn tổ chức của người nhận.
+	OrgPath string
+	// Timestamp là thời điểm sự kiện xảy ra.
+	Timestamp time.Time
+	// Data là dữ liệu chi tiết của sự kiện.
+	Data map[string]any
 }

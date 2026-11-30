@@ -4,9 +4,9 @@
 -- thành công là chắc chắn có nhật ký (Zero-Omission). Không ghi audit sau khi
 -- commit vì khi đó có thể xảy ra trường hợp nghiệp vụ thành công nhưng mất log.
 --
--- Relay của service Lead đọc các dòng chưa publish rồi đẩy lên Kafka topic
--- `crm.audit.events`. Consumer Rust (`apex-audit-rs`) gom lô rồi ghi vào
--- ClickHouse bảng `audit_logs`.
+-- Đường ống nhật ký: crate Rust (`apex-audit-rs`) đọc thẳng bảng này bằng
+-- `FOR UPDATE SKIP LOCKED`, gom lô rồi ghi vào ClickHouse bảng `audit_logs`.
+-- Không có chặng trung gian qua Kafka. Xem `docs/11-audit-pipeline.md`.
 --
 -- Bảng này khác `outbox_events` (migration 0001) ở chỗ: nó dùng riêng một cột
 -- `event_id` UUID duy nhất và lưu trạng thái trước/sau dạng JSONB để dựng
@@ -52,6 +52,9 @@ CREATE TABLE outbox_audit_events (
 );
 
 -- Relay luôn quét các dòng chưa publish theo thứ tự id tăng dần.
+-- Chỉ crate Rust `apex-audit-rs` quét bảng này (không có relay Go nữa), và nó
+-- dùng `FOR UPDATE SKIP LOCKED` nên nhiều bản sao chạy song song không đụng
+-- trùng dòng.
 CREATE INDEX idx_outbox_audit_chua_gui ON outbox_audit_events (id) WHERE published_at IS NULL;
 -- Phục vụ truy vấn nhật ký theo thời gian khi cần kiểm tra trực tiếp trong PostgreSQL.
 CREATE INDEX idx_outbox_audit_occurred ON outbox_audit_events (occurred_at DESC);

@@ -11,7 +11,7 @@ use uuid::Uuid;
 /// Loại sự kiện của tầng 1: mọi yêu cầu HTTP đều được ghi.
 pub const SU_KIEN_API_REQUEST: &str = "API_REQUEST";
 
-/// Một sự kiện kiểm toán đã giải mã từ topic `crm.audit.events`.
+/// Một sự kiện kiểm toán đã giải mã từ phong bì JSON.
 ///
 /// Cấu trúc này khớp với `domain.AuditPayload` của service Go.
 #[derive(Debug, Clone, Serialize, Deserialize)]

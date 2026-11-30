@@ -1,6 +1,6 @@
 [package]
 name = "apex-audit-rs"
-description = "Consumer kiểm toán: đọc crm.audit.events từ Kafka rồi gom lô ghi vào ClickHouse (Milestone 1)"
+description = "Đường ống nhật ký kiểm toán: đọc thẳng outbox PostgreSQL rồi gom lô ghi vào ClickHouse (100% Rust)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,12 +10,11 @@ publish.workspace = true
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 clickhouse = { version = "0.13.3", features = ["chrono", "uuid"] }
-samsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }
-tokio-stream.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid = { version = "1", features = ["serde"] }

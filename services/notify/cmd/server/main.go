@@ -106,6 +106,40 @@ func run(logger *slog.Logger) error {
 	// Hub đẩy thông báo tức thời tới phiên WebSocket của người nhận.
 	svc.SetPushSender(hub)
 
+	// Consumer Kafka nghe sự kiện nguồn: data mới tới hàng đợi, data được tự
+	// động chia, cảnh báo SLA và data bị thu hồi về kho. Trước đây phần này nằm
+	// ở crate Rust `apex-notify-rs`; nay Phân hệ 7 gộp về 100% Go.
+	consumer, err := kafka.NewConsumer(cfg.KafkaBrokers, func(ctx context.Context, ev *kafka.SourceEvent) error {
+		_, err := svc.HandleSourceEvent(ctx, service.SourceEvent{
+			EventType:       ev.EventType,
+			EventCode:       ev.EventCode,
+			RecipientUserID: ev.RecipientUserID,
+			OrgPath:         ev.OrgPath,
+			Data:            ev.Data,
+		})
+		return err
+	}, logger)
+	if err != nil {
+		return fmt.Errorf("khởi tạo consumer Kafka: %w", err)
+	}
+	defer consumer.Close()
+	if err := consumer.Ping(startCtx); err != nil {
+		return fmt.Errorf("kết nối Kafka consumer: %w", err)
+	}
+	go func() {
+		if err := consumer.Run(ctx); err != nil {
+			logger.Error("consumer thông báo dừng lỗi", "error", err)
+		}
+	}()
+
+	// Bộ gom tin chạy nền, gom sự kiện chờ gom thành thông báo tổng hợp.
+	go func() {
+		if err := svc.RunDigestAggregator(ctx, logger); err != nil {
+			logger.Error("bộ gom tin dừng lỗi", "error", err)
+		}
+	}()
+	logger.Info("bộ gom tin đã sẵn sàng", "chu_ky", service.DigestInterval)
+
 	verifier, err := httpapi.NewTokenVerifier(cfg.JWTSecret, clk)
 	if err != nil {
 		return fmt.Errorf("khởi tạo bộ xác minh token: %w", err)
