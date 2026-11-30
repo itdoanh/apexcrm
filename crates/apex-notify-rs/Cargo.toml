@@ -1,0 +1,28 @@
+[package]
+name = "apex-notify-rs"
+description = "Động cơ thông báo đa tầng: phân giải chính sách 3 tầng và gom tin chống bão (Milestone 6)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+samsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }
+tokio-stream.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid = { version = "1", features = ["serde", "v7", "v4"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[bin]]
+name = "apex-notify"
+path = "src/bin/notify.rs"
