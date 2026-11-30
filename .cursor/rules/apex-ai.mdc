@@ -10,4 +10,5 @@ Quy luật không được vi phạm:
 - Chưa có lệnh bắt đầu code thì chỉ làm hạ tầng, cấu hình, tài liệu, skill.
 - Toàn hệ thống dùng tiếng Việt có dấu. Tên định danh trong code dùng tiếng Anh ASCII. Chú thích tiếng Anh hoặc tiếng Việt đều được.
 - Mỗi phiên ghi hoặc cập nhật một nhật ký trong `.ai/logs/` theo `.ai/skills/02-nhat-ky-phien.md`.
+- Mỗi phiên có thay đổi trạng thái hệ thống phải cập nhật `.ai/skills/12-trang-thai-he-thong.md`.
 - Trước khi báo hoàn thành, chạy kiểm chứng thật theo `.ai/skills/07-kiem-thu.md` và `.ai/skills/08-soat-loi-va-bao-mat.md`.

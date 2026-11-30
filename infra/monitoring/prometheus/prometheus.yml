@@ -20,6 +20,16 @@ scrape_configs:
       - targets:
           - localhost:9090
 
+  # Gateway/BFF: tang edge. So do o day phan anh hanh vi cua tang edge: luu
+  # luong, do tre, so yeu cau bi tu choi vi gioi han tan suat, va so phan quyen
+  # bi chan do lech cong.
+  - job_name: apex-gateway
+    static_configs:
+      - targets:
+          - gateway-bff:8080
+        labels:
+          component: gateway
+
   # IAM: xac thuc, phan quyen, manifest, danh ba.
   - job_name: apex-iam
     static_configs:

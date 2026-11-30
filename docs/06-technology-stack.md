@@ -10,7 +10,7 @@
 
 | # | Phân hệ / Microservice | Ngôn ngữ Chính | DB Primary | DB Cache/Index | Giao thức & Vai trò |
 |---|----------------------|----------------|-----------|----------------|-------------------|
-| **1** | **Edge Gateway & BFF** (OAuth2, Rate Limit, Dual Portal Router) | **Envoy Proxy** (Lua scripts)<br>+ **Go 1.24+** (Custom BFF) | Valkey (Redis 8) | — | **HTTP/3 (QUIC)** ngoài → **gRPC (mTLS)** trong; Tách cổng Admin & Business |
+| **1** | **Edge Gateway & BFF** (OAuth2, Rate Limit, Dual Portal Router) | **Go 1.27** (`services/gateway-bff`, đã hiện thực)<br>+ Nginx làm reverse proxy | Valkey (Redis 8): token_version, rate limit buckets | — | **HTTP/1.1 + WebSocket** ngoài → **HTTP/1.1** trong; Tách cổng Admin & Business; Audit tầng 1 |
 | **2** | **IAM & Org Hierarchy** (Tài khoản, 6 cấp `ltree`, Link mời, Bootstrap) | **Go 1.24+** | PostgreSQL 17 (`ltree` + GiST) | Valkey: Org path cache | **gRPC / Connect-RPC**; Kafka: `crm.iam.*` events |
 | **3** | **Lead CRUD & Ingestion** (Thêm/sửa/xem, Excel/CSV, Webhooks) | **Go 1.24+** | PostgreSQL 17 | MinIO/S3: File Excel | **HTTP/3 REST** (Webhook) + **gRPC**; Goroutine batch process |
 | **4** | **Distribution Engine** (Chia đều/Weighted, Khóa/Xuyên tầng) | **Rust** (`apex-routing-rs`) | PostgreSQL 17 (`distribution_policies`) | Valkey: SWRR pointer, Policy cache | **Kafka Consumer** + **gRPC**; Zero-GC SWRR < 0.1ms + `UPDATE leads` 2-8ms → < 10ms end-to-end |
@@ -24,28 +24,46 @@
 
 #### Phân Hệ 1: Edge Gateway & BFF
 
+**Trạng thái Giai đoạn 1: đã hiện thực bằng Go tại `services/gateway-bff`.**
+Envoy chưa được đưa vào Giai đoạn 1; Nginx trong `infra/docker/web/nginx.conf`
+đóng vai trò reverse proxy phía trước Gateway.
+
 ```
-┌─── External Traffic (HTTP/3, TLS 1.3) ───┐
-│                                           │
-├─── Envoy Proxy (Lua Rate Limiting) ───┤
-│  • IP geolocation & DDoS protection    │
-│  • JWT token validation & refresh      │
-│  • Routing: /admin/* vs /api/*         │
-│                                           │
-└─── Go BFF (gRPC <-> REST) ──────────────┘
-   • Transform REST → gRPC call
-   • Inject tenant_id from org_path
-   • Audit logging layer 1
+┌─── External Traffic (HTTP/1.1 + WebSocket) ───┐
+│                                                 │
+└─── Nginx (infra/docker/web/nginx.conf) ────────┘
+   • Phục vụ 2 bundle tách biệt: /crm/* và /admin/*
+   • Chuyển tiếp /api/ và /ws/ tới Gateway
+   • Giữ IP client trong X-Forwarded-For
+
+   ┌─── Go BFF (services/gateway-bff) ──────────┐
+   │ • Xác minh JWT HS256 (khóa dùng chung IAM) │
+   │ • Giới hạn tần suất theo user_id (Valkey)   │
+   │ • Tách cổng Admin / Business               │
+   │ • Kiểm tra token_version (thu hồi phiên)    │
+   │ • Audit logging tầng 1 (JSON, không PII)    │
+   │ • Bảng định tuyến cố định trong mã        │
+   └─────────────────────────────────────────────┘
+                    │
+                    ▼  HTTP/1.1
+        IAM (8081) · Lead (8082) · Notify (8083)
 
 Database:
   Valkey (Redis 8):
-    - JWT Blacklist (token_version)
-    - Rate limit buckets
-    - Session metadata
+    - Token version (thu hồi phiên tức thì)
+    - Rate limit buckets (Lua script nguyên tử)
 
 Giao thức:
-  - Incoming: HTTP/3 (QUIC)
-  - Internal: gRPC (HTTP/2 mTLS)
+  - Incoming: HTTP/1.1 + WebSocket (nâng cấp tại /api/v1/ws/notify)
+  - Internal: HTTP/1.1 tới service phía sau
+  - Số đo: Prometheus tại /metrics (apex_gateway_*)
+
+Ghi chú lệch so với thiết kế ban đầu:
+  - Không dùng Envoy/Lua ở Giai đoạn 1. Hành vi giới hạn tần suất và
+    tách cổng do chính Gateway thực hiện, không phải ở tầng proxy.
+  - Chưa chuyển REST sang gRPC. Gateway làm reverse proxy thuần, giữ nguyên
+    đường dẫn và body; service phía sau vẫn tự kiểm tra quyền.
+  - Chưa có IP geolocation / DDoS protection tầng edge.
 ```
 
 #### Phân Hệ 2: IAM & Org Hierarchy
@@ -782,7 +800,7 @@ Valkey (Redis 8):
 
 ## ✅ CHECKLIST CÔNG NGHỆ STACK
 
-- [ ] **Envoy Proxy** + **Go BFF** (Edge Gateway)
+- [x] **Envoy Proxy** + **Go BFF** (Edge Gateway) — Giai đoạn 1 dùng Nginx + Go BFF, chưa dùng Envoy
 - [ ] **PostgreSQL 17** + **ltree GiST** (Org Hierarchy)
 - [ ] **Valkey 8** (Cache, Rate Limit, SWRR state)
 - [ ] **ClickHouse** (Audit Log OLAP)

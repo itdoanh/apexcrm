@@ -32,8 +32,9 @@
 - Soát lỗi theo `08-soat-loi-va-bao-mat.md`.
 - Nếu kiểm thử hoặc soát lỗi thất bại, sửa nguyên nhân gốc. Không sửa triệu chứng và không tắt test.
 
-### Bước 6: Ghi nhật ký và báo cáo
+### Bước 6: Ghi nhật ký và cập nhật trạng thái hệ thống
 - Cập nhật trạng thái từng bước trong nhật ký (xem `02`).
+- **Cập nhật `.ai/skills/12-trang-thai-he-thong.md`** nếu phiên này có thay đổi trạng thái hệ thống (thêm service, thêm endpoint, đổi schema, đổi hạ tầng, thêm/sửa test). Nếu không có gì thay đổi, ghi rõ trong nhật ký là không có.
 - Báo cho người dùng: đã làm gì, đã kiểm chứng gì bằng lệnh nào, còn gì chưa làm, rủi ro gì.
 - Không báo "hoàn thành" khi chưa chạy kiểm chứng.
 

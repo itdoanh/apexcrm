@@ -1,4 +1,4 @@
-﻿# Ha tang phat trien: ha tang du lieu + ung dung.
+# Ha tang phat trien: ha tang du lieu + ung dung.
 #
 # Chay thu: `docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.app.yml up -d`
 #
@@ -9,6 +9,46 @@
 name: apexcrm-fintech-dev
 
 services:
+  # Tang edge cua he thong (yeucau.md §7.1 muc 1).
+  #
+  # Gateway/BFF nha duoc moi request `/api/v1/` tu Web App qua Nginx, xac thuc
+  # token, gioi han tan suat, tach cong Admin/Business roi chuyen tiep toi
+  # service phia sau dung theo bang dinh tuyen.
+  gateway-bff:
+    image: apex-gateway-bff:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/gateway-bff/Dockerfile
+    restart: unless-stopped
+    environment:
+      GATEWAY_HTTP_ADDR: 0.0.0.0:8080
+      # Khoa HS256 dung chung voi IAM de xac minh access token.
+      GATEWAY_JWT_SECRET: ${IAM_JWT_SECRET}
+      GATEWAY_VALKEY_ADDR: valkey:6379
+      GATEWAY_VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
+      GATEWAY_VALKEY_DB: ${GATEWAY_VALKEY_DB:-0}
+      # Dia chi service phia sau. Bang dinh tuy tren la cua cac service
+      # nghiem vu duoc viet rieng trong `internal/domain/routing.go`.
+      GATEWAY_UPSTREAM_IAM: iam:8081
+      GATEWAY_UPSTREAM_LEADS: leads:8082
+      GATEWAY_UPSTREAM_NOTIFY: notify:8083
+      # Nginx nam truoc Gateway nen IP client thay phai doc tu header do
+      # Nginx dat, khong lay tu RemoteAddr.
+      GATEWAY_TRUSTED_PROXY_HEADER: X-Forwarded-For
+      # Bat kiem tra token_version de thu hoi phien ngay lap tuc khi nhan su
+      # nghi viec (yeucau.md §5.4).
+      GATEWAY_REQUIRE_TOKEN_VERSION: ${GATEWAY_REQUIRE_TOKEN_VERSION:-true}
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/gateway-bff", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    mem_limit: 256m
+
   iam:
     image: apex-iam:local
     build:

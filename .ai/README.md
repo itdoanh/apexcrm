@@ -29,6 +29,7 @@ Mọi AI agent phải đọc theo thứ tự sau trước khi thực hiện bấ
 | `skills/09-ngon-ngu-va-ma-hoa-tieng-viet.md` | Tiếng Việt toàn hệ thống, UTF-8, tránh lỗi dấu | Mọi phiên |
 | `skills/10-git-va-remote.md` | Hai remote, danh tính commit, lọc file AI | Khi commit hoặc đẩy code |
 | `skills/11-ha-tang-docker.md` | Docker Compose, biến môi trường, dịch vụ hạ tầng | Khi chạy hoặc sửa hạ tầng |
+| `skills/12-trang-thai-he-thong.md` | **Nguồn sự thật về trạng thái hệ thống hiện tại**: đã có gì, đang chạy gì, còn thiếu gì, lệch ở đâu | Mỗi phiên, sau khi có thay đổi |
 
 ## 3. Quy luật tối thượng (áp dụng cho mọi skill)
 
@@ -36,7 +37,8 @@ Mọi AI agent phải đọc theo thứ tự sau trước khi thực hiện bấ
 2. **Không viết code khi chưa có lệnh.** Chỉ được tạo file hạ tầng, cấu hình, tài liệu, và skill. Không viết code tính năng nghiệp vụ cho đến khi người dùng nói rõ bắt đầu code.
 3. **Tiếng Việt toàn hệ thống.** Xem `skills/09`.
 4. **Nhật ký bắt buộc.** Mỗi phiên tạo hoặc cập nhật một file trong `.ai/logs/`.
-5. **Không làm vượt phạm vi.** Chỉ làm đúng phạm vi người dùng giao. Phát hiện rủi ro thì báo, không tự làm.
+5. **Cập nhật trạng thái bắt buộc.** Mỗi phiên có thay đổi trạng thái hệ thống đều phải cập nhật `.ai/skills/12-trang-thai-he-thong.md`. Nhật ký ghi quá trình, skill 12 ghi kết quả.
+6. **Không làm vượt phạm vi.** Chỉ làm đúng phạm vi người dùng giao. Phát hiện rủi ro thì báo, không tự làm.
 
 ## 4. Liên kết giữa các skill
 
@@ -49,9 +51,12 @@ Mọi AI agent phải đọc theo thứ tự sau trước khi thực hiện bấ
       ▲                                     07 Kiểm thử ──► 08 Soát lỗi
       │                                                        │
       └──────────────── 09 Tiếng Việt, 10 Git, 11 Hạ tầng ◄────┘
+      │
+      ▼
+12 Trạng thái hệ thống  (ghi kết quả trước khi commit)
 ```
 
-Thứ tự cố định: đọc tài liệu, thiết kế, viết code, kiểm thử, soát lỗi, ghi nhật ký, commit, đẩy remote.
+Thứ tự cố định: đọc tài liệu, thiết kế, viết code, kiểm thử, soát lỗi, ghi nhật ký, cập nhật trạng thái hệ thống, commit, đẩy remote.
 
 ## 5. Nguyên tắc sửa skill
 
