@@ -229,7 +229,14 @@ Tất cả lệnh chạy thật, không mock.
 | --- | --- |
 | `gitleaks git --log-opts=--all` | `no leaks found` |
 | `gitleaks dir services` | `no leaks found` |
-| `gitleaks dir crates` | `no leaks found` |
+| `gitleaks dir crates/apex-audit-rs` | `no leaks found` |
+| `gitleaks dir crates/apex-domain-rs` | `no leaks found` |
+| `gitleaks dir crates/apex-pool-rs` | `no leaks found` |
+| `gitleaks dir crates/apex-routing-rs` | `no leaks found` |
+| `gitleaks dir crates/apex-sla-rs` | `no leaks found` |
+
+> Lưu ý: quét `gitleaks dir crates` sẽ quét cả thư mục `crates/target/` (hàng chục
+> GB artefact build) nên rất chậm. Cách dùng đúng là quét từng crate nguồn.
 
 ### 5.4 Hạ tầng thật
 
@@ -239,6 +246,7 @@ Tất cả lệnh chạy thật, không mock.
 | ClickHouse `SHOW GRANTS FOR apex_audit_writer` | `GRANT SELECT, INSERT ON audit.audit_logs` |
 | Đường ống outbox → ClickHouse | Dòng outbox thật được ghi vào `audit.audit_logs` **và** được đánh dấu `published_at` (kiểm thử `dong_outbox_duoc_ghi_vao_clickhouse`) |
 | Tài khoản ghi không sửa được dữ liệu | `ALTER TABLE ... DELETE` và `ALTER TABLE ... UPDATE` bị từ chối (kiểm thử `tai_khoan_ghi_khong_sua_duoc_du_lieu_nhat_ky`) |
+| **Chạy binary thật** `apex-audit` với PostgreSQL + ClickHouse thật | Log `đã ghi lô nhật ký kiểm toán vào ClickHouse so_dong=1`. Đọc lại: IPv6 `2400:3200::1` → `ip_address_v6 = 2400:3200::1`; IPv4 `10.0.0.9` → `ip_address_v6 = ::ffff:10.0.0.9`; JSON đã chuẩn hoá `{"status_code":"MOI_TIEP_NHAN"}`; `changed_fields = ['status_code']`. Outbox: `published_at` đã set, `attempts = 1`, `last_error` rỗng. |
 
 ### 5.5 Lỗi gặp phải và cách sửa
 
