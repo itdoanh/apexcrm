@@ -13,11 +13,22 @@ const (
 	TopicUserActivated   = "crm.iam.user_activated"
 	TopicUserDeactivated = "crm.iam.user_deactivated"
 	TopicOrgNodeCreated  = "crm.org.node_created"
+	// TopicUserTransferred phát khi nhân sự chuyển nút tổ chức. Giai đoạn 3
+	// dùng topic này để dựng lại kênh chat theo nhánh.
+	TopicUserTransferred = "crm.iam.user_transferred"
+	// TopicFeatureFlagUpdated phát khi cờ tính năng đổi trạng thái.
+	TopicFeatureFlagUpdated = "crm.org.node_feature_flag_updated"
 )
 
 // EventTopics trả về mọi topic mà IAM phát ra, để khởi động tạo sẵn.
 func EventTopics() []string {
-	return []string{TopicUserActivated, TopicUserDeactivated, TopicOrgNodeCreated}
+	return []string{
+		TopicUserActivated,
+		TopicUserDeactivated,
+		TopicOrgNodeCreated,
+		TopicUserTransferred,
+		TopicFeatureFlagUpdated,
+	}
 }
 
 // OutboxEvent là sự kiện được ghi vào outbox trong cùng transaction với nghiệp vụ.

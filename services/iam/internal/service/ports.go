@@ -43,6 +43,20 @@ type Tx interface {
 	// InsertAudit ghi nhật ký kiểm toán. actorID rỗng nghĩa là không có người thực hiện.
 	InsertAudit(ctx context.Context, actorID, action, targetID string, detail map[string]any) error
 
+	// SystemFeatureFlags đọc toàn bộ cờ tính năng cấp hệ thống.
+	SystemFeatureFlags(ctx context.Context) (map[string]bool, error)
+	// NodeFeatureFlags đọc cờ tính năng của một nút tổ chức.
+	NodeFeatureFlags(ctx context.Context, nodeID int64) (map[string]domain.NodeFeatureFlag, error)
+	// SetNodeFeatureFlag bật hoặc tắt cờ tính năng của nút. byAdmin phân biệt
+	// thao tác của System Admin với thao tác của cấp quản lý.
+	SetNodeFeatureFlag(ctx context.Context, nodeID int64, key string, byAdmin, enabled bool) error
+	// SetSystemFeatureFlag bật hoặc tắt cờ tính năng cấp hệ thống.
+	SetSystemFeatureFlag(ctx context.Context, key string, enabled bool, adminID string) error
+
+	// LookupDirectoryEntry tra cứu nhân sự theo mã nhân viên. Chỉ trả thông tin
+	// công khai trong tổ chức.
+	LookupDirectoryEntry(ctx context.Context, employeeCode string) (domain.DirectoryEntry, error)
+
 	// InsertOutbox ghi sự kiện vào outbox trong cùng transaction với nghiệp vụ (Transactional Outbox).
 	InsertOutbox(ctx context.Context, ev OutboxEvent) error
 }

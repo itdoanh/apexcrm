@@ -566,6 +566,98 @@ func (s *Service) Reactivate(ctx context.Context, in ReactivateInput) (domain.Us
 	return result, nil
 }
 
+// TransferInput là dữ liệu để điều chuyển nhân sự sang nút tổ chức khác.
+type TransferInput struct {
+	ActorID            string
+	TargetID           string
+	NodeID             int64
+	Level              int
+	DepartmentFunction string
+}
+
+// TransferUser điều chuyển nhân sự đang hoạt động sang nút tổ chức khác.
+//
+// Chỉ HR cùng cây được thực hiện việc điều chuyển. Sự kiện phát ra là
+// crm.iam.user_transferred, cần thiết để Giai đoạn 3 dựng lại kênh chat theo
+// nhánh mà không phải sửa cấu trúc dữ liệu lúc đó.
+func (s *Service) TransferUser(ctx context.Context, in TransferInput) (domain.User, error) {
+	if !domain.IsValidLevel(in.Level) || !domain.IsValidDepartment(in.DepartmentFunction) {
+		return domain.User{}, fmt.Errorf("điều chuyển nhân sự: %w", domain.ErrInvalidInput)
+	}
+	if in.NodeID <= 0 {
+		return domain.User{}, fmt.Errorf("điều chuyển nhân sự: %w", domain.ErrInvalidInput)
+	}
+
+	var result domain.User
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		actor, err := requireManager(ctx, tx, in.ActorID)
+		if err != nil {
+			return err
+		}
+		if actor.DepartmentFunction != domain.DepartmentHR {
+			return fmt.Errorf("chỉ HR được điều chuyển nhân sự: %w", domain.ErrForbidden)
+		}
+		target, err := tx.GetUser(ctx, in.TargetID, true)
+		if err != nil {
+			return err
+		}
+		if target.TreeID != actor.TreeID {
+			return fmt.Errorf("hồ sơ thuộc cây khác: %w", domain.ErrForbidden)
+		}
+		if target.Status != domain.StatusActive {
+			return fmt.Errorf("chỉ điều chuyển được hồ sơ đang hoạt động: %w", domain.ErrInvalidInput)
+		}
+		node, err := tx.GetNode(ctx, in.NodeID)
+		if err != nil {
+			return err
+		}
+		if node.TreeID != actor.TreeID {
+			return fmt.Errorf("nút thuộc cây khác: %w", domain.ErrForbidden)
+		}
+
+		oldNodeID := target.OrgNodeID
+		oldPath := target.OrgPath
+
+		target.OrgNodeID = node.ID
+		target.OrgPath = node.OrgPath
+		target.Level = in.Level
+		target.LevelCode = domain.LevelCode(in.Level)
+		target.DepartmentFunction = in.DepartmentFunction
+		if err := tx.SaveUser(ctx, target); err != nil {
+			return fmt.Errorf("lưu hồ sơ: %w", err)
+		}
+		if err := tx.InsertAudit(ctx, actor.ID, "USER_TRANSFERRED", target.ID, map[string]any{
+			"employee_code":   target.EmployeeCode,
+			"old_org_node_id": oldNodeID,
+			"new_org_node_id": node.ID,
+			"old_org_path":    oldPath,
+			"new_org_path":    node.OrgPath,
+			"level":           in.Level,
+			"department":      in.DepartmentFunction,
+		}); err != nil {
+			return fmt.Errorf("ghi nhật ký: %w", err)
+		}
+		if err := s.emit(ctx, tx, TopicUserTransferred, actor.TreeID, map[string]any{
+			"user_id":         target.ID,
+			"employee_code":   target.EmployeeCode,
+			"old_org_node_id": oldNodeID,
+			"new_org_node_id": node.ID,
+			"old_org_path":    oldPath,
+			"new_org_path":    node.OrgPath,
+			"level":           in.Level,
+			"department":      in.DepartmentFunction,
+		}); err != nil {
+			return err
+		}
+		result = target
+		return nil
+	})
+	if err != nil {
+		return domain.User{}, fmt.Errorf("điều chuyển nhân sự: %w", err)
+	}
+	return result, nil
+}
+
 // LoginWithGoogle tìm hồ sơ theo google_sub đã xác minh. Chỉ hồ sơ ACTIVE mới được đăng nhập.
 // Nếu Google chưa gắn với hồ sơ nào, trả ErrNotFound để tầng HTTP trả lời đúng.
 func (s *Service) LoginWithGoogle(ctx context.Context, profile domain.GoogleProfile) (domain.User, error) {
