@@ -56,6 +56,10 @@ async fn chay() -> Result<(), Box<dyn std::error::Error>> {
         so_phan_vung: 3,
     };
 
+    // Khóa hàng đợi hẹn giờ. Mặc định là `sla:queue`; đặt `SLA_QUEUE_KEY` để mỗi
+    // môi trường có hàng đợi riêng (ví dụ kiểm thử chạy song song với dev).
+    let khoa = apex_sla_rs::queue::khoa_hang_doi();
+
     let mut worker = Worker::new(leads.clone());
     if let Ok(raw) = std::env::var("SLA_SCAN_INTERVAL_MS") {
         let ms: u64 = raw
@@ -68,6 +72,7 @@ async fn chay() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         nhom = %cfg.nhom,
         topic = %cfg.topic,
+        khoa_hang_doi = %khoa,
         chu_ky_ms = worker.chu_ky.as_millis() as u64,
         "động cơ SLA bắt đầu chạy"
     );
@@ -83,6 +88,7 @@ async fn chay() -> Result<(), Box<dyn std::error::Error>> {
             leads: leads.clone(),
             chu_ky: worker.chu_ky,
             toi_da_mot_luot: worker.toi_da_mot_luot,
+            khoa_hang_doi: khoa.clone(),
         };
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(worker.chu_ky);
@@ -108,7 +114,7 @@ async fn chay() -> Result<(), Box<dyn std::error::Error>> {
         })
     };
 
-    let ket_qua = apex_sla_rs::consumer::chay(&cfg, &leads, &mut valkey).await;
+    let ket_qua = apex_sla_rs::consumer::chay(&cfg, &leads, &mut valkey, &khoa).await;
     nhat_ky.abort();
     ket_qua?;
     Ok(())

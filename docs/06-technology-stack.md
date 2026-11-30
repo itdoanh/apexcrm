@@ -272,6 +272,7 @@ Database:
     - sla:queue  = SortedSet
       Score = trigger_epoch_timestamp
       Value = {lead_id, status_id, status_version}
+      (Tên key đọc từ biến môi trường `SLA_QUEUE_KEY`; xem ghi chú bên dưới.)
   
   PostgreSQL 17:
     - Verify status_version (chống bắn nhầm)
@@ -347,6 +348,12 @@ Ghi chú về biến thể Lua (đã cân nhắc, KHÔNG dùng):
   nhưng nếu `ZREM` chạy trước khi `insert` ghi thông báo thì hẹn giờ mất
   không dấu vết. `ZPOPMIN` tránh được cả hai vì lệnh là nguyên tử.
 ```
+
+**Ghi chú về `SLA_QUEUE_KEY`**: hàng đợi SLA là MỘT khóa SortedSet dùng chung, nên
+worker `ZPOPMIN` sẽ lấy mất phần tử của môi trường khác nếu cùng dùng một Valkey.
+Tên key đọc từ biến môi trường `SLA_QUEUE_KEY` (mặc định `sla:queue`) để mỗi môi
+trường có hàng đợi riêng. Bộ test tích hợp dùng `sla:queue:test` nên không tranh
+nhau với worker đang chạy.
 
 #### Phân Hệ 7: Notification Center (100% Go)
 
@@ -714,6 +721,25 @@ Mỗi Microservice = 1 Docker Image:
   - apex-finance-rs:1.0           <- Phase 2: Finance & 3-Stream Commission
   - apex-chat-rs:1.0              <- Phase 3: Internal Messaging
   - apex-mobile-core (Rust crate, không phải container - build thành lib cho iOS/Android)
+
+Dockerfile nằm ở `infra/docker/<ten>/Dockerfile`:
+  - Go service (iam, leads, notify): multi-stage, build trên `golang:1.27.4-alpine`,
+    chạy trên `gcr.io/distroless/static-debian12:nonroot` (không shell, không package
+    manager, user không phải root).
+  - Rust crate (distribution, pool, sla, audit): multi-stage, build trên
+    `rust:1.98-slim-bookworm`, chạy trên `debian:bookworm-slim` với `ca-certificates`,
+    user `nobody:nogroup`. Không cần cài `protoc` hệ thống vì crate dùng
+    `protoc-bin-vendored`.
+  - Web App: build trên `node:24-alpine`, phục vụ file tĩnh bằng
+    `nginxinc/nginx-unprivileged:1.27-alpine` (port 8080, không cần root).
+
+Compose:
+  - `infra/compose/docker-compose.yml` - hạ tầng dữ liệu (PostgreSQL, Valkey, Kafka,
+    ClickHouse).
+  - `infra/compose/docker-compose.app.yml` - ứng dụng (7 service + web). Chạy cùng
+    file trên bằng `-f` hai lần.
+  - `infra/compose/docker-compose.observability.yml` - quan sát (Prometheus, Grafana,
+    valkey-exporter). Chạy cùng 2 file trên bằng `-f` ba lần.
 
 Kubernetes (Single Region Vietnam) - THIẾT KẾ GIAI ĐOẠN 1 (tối giản, vừa quy mô 1-3k nhân sự):
   - 1 Control Plane node (quy mô nhỏ, giảm chi phí & rủi ro split-brain)

@@ -46,6 +46,10 @@ pub struct Worker {
     pub chu_ky: std::time::Duration,
     /// Số hẹn giờ tối đa lấy trong một lượt quét.
     pub toi_da_mot_luot: usize,
+    /// Khóa SortedSet chứa hàng đợi hẹn giờ.
+    ///
+    /// Xem [`queue::khoa_hang_doi`] để biết vì sao khóa này phải cấu hình được.
+    pub khoa_hang_doi: String,
 }
 
 impl Worker {
@@ -55,6 +59,7 @@ impl Worker {
             leads,
             chu_ky: std::time::Duration::from_millis(100),
             toi_da_mot_luot: 100,
+            khoa_hang_doi: queue::khoa_hang_doi(),
         }
     }
 
@@ -64,7 +69,9 @@ impl Worker {
         valkey: &mut MultiplexedConnection,
         bay: DateTime<Utc>,
     ) -> Result<TomTatQuet, Error> {
-        let hen_gios = queue::lay_hen_gio_den_han(valkey, bay, self.toi_da_mot_luot).await?;
+        let hen_gios =
+            queue::lay_hen_gio_den_han(valkey, &self.khoa_hang_doi, bay, self.toi_da_mot_luot)
+                .await?;
         let mut tom_tat = TomTatQuet {
             da_lay: hen_gios.len(),
             ..Default::default()
@@ -454,9 +461,12 @@ pub struct NguonHen {
 ///
 /// Hàm này được gọi khi lead vừa đổi trạng thái, để hẹn giờ mới được đưa vào
 /// hàng đợi.
+///
+/// `khoa` là khóa SortedSet đích, xem [`queue::khoa_hang_doi`].
 pub async fn hen_cho_lead(
     leads: &PgPool,
     valkey: &mut MultiplexedConnection,
+    khoa: &str,
     nguon: &NguonHen,
 ) -> Result<usize, Error> {
     let luat_list = doc_luat_theo_trang_thai(leads, &nguon.status_code, nguon.counter_step).await?;
@@ -476,7 +486,7 @@ pub async fn hen_cho_lead(
             status_changed_at: nguon.status_changed_at,
             timezone: luat.timezone.clone(),
         };
-        queue::them_hen_gio(valkey, &hen).await?;
+        queue::them_hen_gio(valkey, khoa, &hen).await?;
         so_hen += 1;
     }
     Ok(so_hen)

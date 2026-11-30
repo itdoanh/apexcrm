@@ -6,11 +6,15 @@
 //!
 //! Test dùng dữ liệu thật trong PostgreSQL và Valkey, không mock.
 //!
-//! **Cô lập giữa các test**: hàng đợi `sla:queue` là một khóa SortedSet duy nhất cho
+//! **Cô lập giữa các test**: hàng đợi SLA là một khóa SortedSet duy nhất cho
 //! toàn hệ thống, đúng như `docs/06` phân hệ 6 quy định. Vì vậy các test phải chạy
 //! với `--test-threads=1` để không xoá hàng đợi của nhau. Mỗi test dùng một mã
 //! trạng thái riêng và một cây tổ chức riêng, nên luật SLA của test này không lẫn
 //! vào luật của test khác.
+//!
+//! **Cô lập với hệ thống đang chạy**: worker SLA của môi trường dev dùng chung
+//! Valkey và sẽ `ZPOPMIN` mất hẹn giờ của bộ test. Vì vậy bộ test này dùng khóa
+//! hàng đợi riêng (`sla:queue:test`), tách hoàn toàn khỏi worker đang chạy.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,6 +46,14 @@ const IAM_SCHEMA_0004: &str =
     include_str!("../../../services/iam/migrations/0004_org_node_manager.sql");
 
 static DEM: AtomicU64 = AtomicU64::new(0);
+
+/// Khoá SortedSet riêng cho bộ test này.
+///
+/// Worker SLA của môi trường dev chạy cùng Valkey và dùng khoá `sla:queue`. Nếu
+/// bộ test dùng chung khoá đó thì worker sẽ `ZPOPMIN` mất hẹn giờ của test, khiến
+/// test fail một cách ngẫu nhiên. Vì vậy bộ test dùng khoá riêng, tách hoàn toàn
+/// khỏi worker đang chạy.
+const KHOA_HANG_DOI_VALKEY: &str = "sla:queue:test";
 
 /// Khoá hàng đợi SLA cho tới khi test hiện tại xong.
 ///
@@ -132,6 +144,17 @@ async fn ket_noi_valkey() -> MultiplexedConnection {
         .get_multiplexed_async_connection()
         .await
         .expect("kết nối Valkey thật")
+}
+
+/// Tạo worker SLA trỏ tới khoá hàng đợi riêng của bộ test.
+///
+/// `Worker::new` lấy khoá từ biến môi trường `SLA_QUEUE_KEY`. Bộ test dùng
+/// khoá riêng nên không dựa vào biến môi trường, vì biến môi trường dùng chung
+/// cho mọi tiến trình test trong cùng một lần chạy.
+fn worker_voi_khoa(leads: PgPool) -> Worker {
+    let mut worker = Worker::new(leads);
+    worker.khoa_hang_doi = KHOA_HANG_DOI_VALKEY.to_owned();
+    worker
 }
 
 /// Mã số thứ tự duy nhất cho mỗi lần chạy, tránh trùng tên.
@@ -290,7 +313,7 @@ async fn tao_lead(
 /// Xoá toàn bộ hẹn giờ SLA trong hàng đợi, để các test không ảnh hưởng nhau.
 async fn don_hang_doi(valkey: &mut MultiplexedConnection) {
     let _: i64 = redis::cmd("DEL")
-        .arg(queue::KHOA_HANG_DOI)
+        .arg(KHOA_HANG_DOI_VALKEY)
         .query_async(valkey)
         .await
         .expect("xoá hàng đợi SLA");
@@ -351,11 +374,11 @@ async fn hen_gio_den_han_thong_bao_chu_so_huu() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 5, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -432,11 +455,11 @@ async fn doi_trang_thai_thi_hen_gio_cu_khong_ban() {
 
     // Hẹn giờ cũ gắn với phiên bản 5 và trạng thái cũ.
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 5, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -511,11 +534,11 @@ async fn sla_tu_dong_trai_lead_ve_kho() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 2, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -603,11 +626,11 @@ async fn sla_dieu_chinh_diem_an() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -658,11 +681,11 @@ async fn sla_dieu_chinh_diem_an_khong_vuot_tran() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -714,11 +737,11 @@ async fn sla_thong_bao_quan_ly_truc_tiep() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -776,18 +799,20 @@ async fn hen_gio_chua_den_han_thi_giu_nguyen_trong_hang_doi() {
     // Hẹn giờ còn 1 giờ nữa mới đến hạn.
     let mut hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
     hen.trigger_at = Utc::now() + Duration::hours(1);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
         .expect("quét hàng đợi");
     assert_eq!(tom_tat.da_lay, 0, "không được lấy hẹn giờ chưa đến hạn");
     assert_eq!(
-        queue::dem_hen_gio(&mut valkey).await.expect("đếm hẹn giờ"),
+        queue::dem_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY)
+            .await
+            .expect("đếm hẹn giờ"),
         1,
         "hẹn giờ phải còn trong hàng đợi"
     );
@@ -832,7 +857,7 @@ async fn nhieu_worker_chay_song_song_thi_chi_chay_mot_lan() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
@@ -848,7 +873,7 @@ async fn nhieu_worker_chay_song_song_thi_chi_chay_mot_lan() {
                 .get_multiplexed_async_connection()
                 .await
                 .expect("kết nối Valkey");
-            let worker = Worker::new(leads);
+            let worker = worker_voi_khoa(leads);
             worker
                 .quet_mot_luot(&mut valkey, Utc::now())
                 .await
@@ -917,11 +942,11 @@ async fn luat_chi_ap_dung_cho_mot_bac_dem() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -982,6 +1007,7 @@ async fn hen_gio_theo_luat_sla_dang_hieu_luc() {
     let so_hen = worker::hen_cho_lead(
         &leads,
         &mut valkey,
+        KHOA_HANG_DOI_VALKEY,
         &worker::NguonHen {
             lead_id: lead_id.clone(),
             status_code: trang_thai.clone(),
@@ -996,7 +1022,9 @@ async fn hen_gio_theo_luat_sla_dang_hieu_luc() {
     assert_eq!(so_hen, 2, "phải hẹn cho cả hai luật");
 
     assert_eq!(
-        queue::dem_hen_gio(&mut valkey).await.expect("đếm hẹn giờ"),
+        queue::dem_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY)
+            .await
+            .expect("đếm hẹn giờ"),
         2,
         "hàng đợi phải chứa hai hẹn giờ"
     );
@@ -1041,6 +1069,7 @@ async fn thoi_diem_kich_hoat_dung_theo_thoi_luong_luat() {
     worker::hen_cho_lead(
         &leads,
         &mut valkey,
+        KHOA_HANG_DOI_VALKEY,
         &worker::NguonHen {
             lead_id: lead_id.clone(),
             status_code: trang_thai.clone(),
@@ -1053,9 +1082,14 @@ async fn thoi_diem_kich_hoat_dung_theo_thoi_luong_luat() {
     .await
     .expect("hẹn giờ");
 
-    let hen = queue::lay_hen_gio_den_han(&mut valkey, Utc::now() + Duration::days(2), 10)
-        .await
-        .expect("lấy hẹn giờ");
+    let hen = queue::lay_hen_gio_den_han(
+        &mut valkey,
+        KHOA_HANG_DOI_VALKEY,
+        Utc::now() + Duration::days(2),
+        10,
+    )
+    .await
+    .expect("lấy hẹn giờ");
     assert_eq!(hen.len(), 1, "phải lấy được một hẹn giờ");
     let lech = (hen[0].trigger_at - bat_dau).num_minutes();
     assert_eq!(lech, 1440, "phải kích hoạt sau đúng 1440 phút");
@@ -1102,11 +1136,11 @@ async fn lead_da_chuyen_doi_khong_bi_thu_hoi_ve_kho() {
         .expect("đánh dấu đã chuyển đổi");
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -1158,11 +1192,11 @@ async fn su_kien_sla_khong_lo_du_lieu_nhay_cam() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -1228,11 +1262,11 @@ async fn luat_mat_hieu_luc_thi_hen_gio_khong_chay() {
         .expect("vô hiệu hoá luật");
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
 
-    let worker = Worker::new(leads.clone());
+    let worker = worker_voi_khoa(leads.clone());
     let tom_tat = worker
         .quet_mot_luot(&mut valkey, Utc::now())
         .await
@@ -1341,15 +1375,17 @@ async fn hen_gio_trung_chi_co_mot_ban() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm lại hẹn giờ");
 
     assert_eq!(
-        queue::dem_hen_gio(&mut valkey).await.expect("đếm hẹn giờ"),
+        queue::dem_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY)
+            .await
+            .expect("đếm hẹn giờ"),
         1,
         "hẹn giờ trùng phải chỉ còn một bản"
     );
@@ -1391,16 +1427,18 @@ async fn xoa_hen_gio_khoi_hang_doi() {
     .await;
 
     let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
-    queue::them_hen_gio(&mut valkey, &hen)
+    queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
     assert!(
-        queue::xoa_hen_gio(&mut valkey, &hen)
+        queue::xoa_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
             .await
             .expect("xoá hẹn giờ")
     );
     assert_eq!(
-        queue::dem_hen_gio(&mut valkey).await.expect("đếm hẹn giờ"),
+        queue::dem_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY)
+            .await
+            .expect("đếm hẹn giờ"),
         0,
         "hàng đợi phải trống"
     );

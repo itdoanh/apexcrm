@@ -21,6 +21,24 @@ use crate::{Error, MUI_GIO_MAC_DINH};
 /// hiệu lực toàn hệ thống nên mọi cây dùng chung một hàng đợi.
 pub const KHOA_HANG_DOI: &str = "sla:queue";
 
+/// Biến môi trường ghi đè khóa hàng đợi.
+///
+/// Hàng đợi SLA là **một khóa dùng chung** nên hai bản chạy cùng một Valkey sẽ
+/// tranh nhau phần tử: worker của bản này `ZPOPMIN` mất hẹn giờ của bản kia. Dùng
+/// biến này để mỗi môi trường (dev, staging, kiểm thử) có hàng đợi riêng mà
+/// không phải sửa mã nguồn.
+pub const BIEN_KHOA_HANG_DOI: &str = "SLA_QUEUE_KEY";
+
+/// Khóa hàng đợi của môi trường hiện tại.
+///
+/// Đọc từ `SLA_QUEUE_KEY`; nếu không có thì dùng [`KHOA_HANG_DOI`].
+pub fn khoa_hang_doi() -> String {
+    match std::env::var(BIEN_KHOA_HANG_DOI) {
+        Ok(gia_tri) if !gia_tri.trim().is_empty() => gia_tri.trim().to_owned(),
+        _ => KHOA_HANG_DOI.to_owned(),
+    }
+}
+
 /// Một hẹn giờ SLA trong hàng đợi.
 ///
 /// `status_version` là phiên bản trạng thái của lead lúc hẹn giờ. Worker đối chiếu
@@ -76,10 +94,16 @@ fn giai_ma(raw: &str) -> Result<HenGio, Error> {
 /// Nếu cùng một mã hẹn giờ đã có trong hàng đợi thì lệnh `ZADD` ghi đè điểm và
 /// giá trị, nên việc hẹn lại cùng một luật trong cùng một phiên bản trạng thái không
 /// sinh ra hàng đợi rác.
-pub async fn them_hen_gio(valkey: &mut MultiplexedConnection, hen: &HenGio) -> Result<(), Error> {
+///
+/// `khoa` là khóa SortedSet đích, xem [`khoa_hang_doi`].
+pub async fn them_hen_gio(
+    valkey: &mut MultiplexedConnection,
+    khoa: &str,
+    hen: &HenGio,
+) -> Result<(), Error> {
     let thanh_vien = dong_goi(hen)?;
     let _: i64 = redis::cmd("ZADD")
-        .arg(KHOA_HANG_DOI)
+        .arg(khoa)
         .arg(diem_hen_gio(hen))
         .arg(&thanh_vien)
         .query_async(valkey)
@@ -91,10 +115,14 @@ pub async fn them_hen_gio(valkey: &mut MultiplexedConnection, hen: &HenGio) -> R
 ///
 /// Dùng khi luật SLA bị vô hiệu hoá hoặc khi lead đã đổi trạng thái và ta muốn
 /// hủy hẹn giờ cũ thay vì để worker tự bỏ qua.
-pub async fn xoa_hen_gio(valkey: &mut MultiplexedConnection, hen: &HenGio) -> Result<bool, Error> {
+pub async fn xoa_hen_gio(
+    valkey: &mut MultiplexedConnection,
+    khoa: &str,
+    hen: &HenGio,
+) -> Result<bool, Error> {
     let thanh_vien = dong_goi(hen)?;
     let da_xoa: i64 = redis::cmd("ZREM")
-        .arg(KHOA_HANG_DOI)
+        .arg(khoa)
         .arg(&thanh_vien)
         .query_async(valkey)
         .await?;
@@ -113,6 +141,7 @@ pub async fn xoa_hen_gio(valkey: &mut MultiplexedConnection, hen: &HenGio) -> Re
 /// chặn mãi ở đầu hàng đợi và chặn luôn các hẹn giờ hợp lệ phía sau.
 pub async fn lay_hen_gio_den_han(
     valkey: &mut MultiplexedConnection,
+    khoa: &str,
     gioi_han: DateTime<Utc>,
     toi_da: usize,
 ) -> Result<Vec<HenGio>, Error> {
@@ -120,7 +149,7 @@ pub async fn lay_hen_gio_den_han(
     let mut ket_qua = Vec::new();
     for _ in 0..toi_da {
         let hang: Vec<String> = redis::cmd("ZPOPMIN")
-            .arg(KHOA_HANG_DOI)
+            .arg(khoa)
             .arg(1)
             .query_async(valkey)
             .await?;
@@ -139,7 +168,7 @@ pub async fn lay_hen_gio_den_han(
         // vào hàng đợi và dừng, vì SortedSet luôn sắp theo điểm tăng dần.
         if diem > ngay {
             let _: i64 = redis::cmd("ZADD")
-                .arg(KHOA_HANG_DOI)
+                .arg(khoa)
                 .arg(diem)
                 .arg(&thanh_vien)
                 .query_async(valkey)
@@ -162,11 +191,8 @@ pub async fn lay_hen_gio_den_han(
 /// Đếm số hẹn giờ đang chờ trong hàng đợi.
 ///
 /// Dùng để giám sát và kiểm thử giới hạn bộ nhớ.
-pub async fn dem_hen_gio(valkey: &mut MultiplexedConnection) -> Result<i64, Error> {
-    let so: i64 = redis::cmd("ZCARD")
-        .arg(KHOA_HANG_DOI)
-        .query_async(valkey)
-        .await?;
+pub async fn dem_hen_gio(valkey: &mut MultiplexedConnection, khoa: &str) -> Result<i64, Error> {
+    let so: i64 = redis::cmd("ZCARD").arg(khoa).query_async(valkey).await?;
     Ok(so)
 }
 
@@ -224,5 +250,16 @@ mod tests {
         .expect("giải mã được");
         assert_eq!(hen.timezone, MUI_GIO_MAC_DINH);
         assert_eq!(hen.counter_step, None);
+    }
+
+    #[test]
+    fn khoa_mac_dinh_khi_khong_co_bien_moi_truong() {
+        // `khoa_hang_doi` đọc biến môi trường nên không thể kiểm chứng song song
+        // với test khác. Kiểm chứng nhánh không đặt biến bằng cách gọi hàm khi
+        // biến chưa tồn tại trong môi trường kiểm thử.
+        if std::env::var(BIEN_KHOA_HANG_DOI).is_ok() {
+            return;
+        }
+        assert_eq!(khoa_hang_doi(), KHOA_HANG_DOI);
     }
 }

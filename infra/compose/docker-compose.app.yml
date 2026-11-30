@@ -1,0 +1,174 @@
+﻿# Ha tang phat trien: ha tang du lieu + ung dung.
+#
+# Chay thu: `docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.app.yml up -d`
+#
+# File nay chua dich vu du lieu (PostgreSQL, Valkey, Kafka, ClickHouse).
+# Muon chiay ha tang du lieu dung file docker-compose.yml.
+#
+# Bien moi truong lay tu `.env` trong `infra/compose/`. KHONG ghi secret vao repo.
+name: apexcrm-fintech-dev
+
+services:
+  iam:
+    image: apex-iam:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/iam/Dockerfile
+    restart: unless-stopped
+    environment:
+      IAM_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${IAM_DATABASE_NAME}
+      IAM_HTTP_ADDR: 0.0.0.0:8081
+      IAM_GOOGLE_CLIENT_ID: ${IAM_GOOGLE_CLIENT_ID}
+      IAM_JWT_SECRET: ${IAM_JWT_SECRET}
+      IAM_KAFKA_BROKERS: kafka:19092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    mem_limit: 512m
+
+  leads:
+    image: apex-leads:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/leads/Dockerfile
+    restart: unless-stopped
+    environment:
+      LEADS_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${LEADS_DATABASE_NAME}
+      LEADS_HTTP_ADDR: 0.0.0.0:8082
+      LEADS_JWT_SECRET: ${IAM_JWT_SECRET}
+      LEADS_KAFKA_BROKERS: kafka:19092
+      LEADS_PHONE_ENC_KEY: ${LEADS_PHONE_ENC_KEY}
+      LEADS_PHONE_HMAC_KEY: ${LEADS_PHONE_HMAC_KEY}
+      LEADS_PHONE_MASK: ${LEADS_PHONE_MASK:-*****}
+      LEADS_PHONE_MASK_PREFIX: ${LEADS_PHONE_MASK_PREFIX:-0}
+      LEADS_PHONE_MASK_SUFFIX: ${LEADS_PHONE_MASK_SUFFIX:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    mem_limit: 512m
+
+  notify:
+    image: apex-notify:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/notify/Dockerfile
+    restart: unless-stopped
+    environment:
+      NOTIFY_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${NOTIFY_DATABASE_NAME}
+      NOTIFY_HTTP_ADDR: 0.0.0.0:8083
+      NOTIFY_JWT_SECRET: ${IAM_JWT_SECRET}
+      NOTIFY_KAFKA_BROKERS: kafka:19092
+      NOTIFY_VALKEY_ADDR: valkey:6379
+      NOTIFY_VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
+      NOTIFY_VALKEY_DB: ${NOTIFY_VALKEY_DB:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    mem_limit: 512m
+
+  distribution:
+    image: apex-distribution:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/distribution/Dockerfile
+    restart: unless-stopped
+    environment:
+      DISTRIBUTION_IAM_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${IAM_DATABASE_NAME}
+      DISTRIBUTION_LEADS_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${LEADS_DATABASE_NAME}
+      DISTRIBUTION_VALKEY_URL: redis://valkey:6379
+      DISTRIBUTION_KAFKA_BROKERS: kafka:19092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    mem_limit: 512m
+
+  pool:
+    image: apex-pool:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/pool/Dockerfile
+    restart: unless-stopped
+    environment:
+      POOL_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${LEADS_DATABASE_NAME}
+      POOL_VALKEY_URL: redis://valkey:6379
+      POOL_GRPC_ADDR: 0.0.0.0:9090
+      POOL_PHONE_ENC_KEY: ${LEADS_PHONE_ENC_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    mem_limit: 512m
+
+  sla:
+    image: apex-sla:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/sla/Dockerfile
+    restart: unless-stopped
+    environment:
+      SLA_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${LEADS_DATABASE_NAME}
+      SLA_VALKEY_URL: redis://valkey:6379
+      SLA_KAFKA_BROKERS: kafka:19092
+      # Khoa SortedSet chua hang doi hen gio. Mac dinh `sla:queue`. Dat gia tri
+      # rieng de moi moi truong co hang doi rieng, tranh viec worker cua moi
+      # truong `ZPOPMIN` mat hen gio cua mau khac khi dung chung mot Valkey.
+      SLA_QUEUE_KEY: ${SLA_QUEUE_KEY:-sla:queue}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    mem_limit: 512m
+
+  audit:
+    image: apex-audit:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/audit/Dockerfile
+    restart: unless-stopped
+    environment:
+      AUDIT_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${LEADS_DATABASE_NAME}
+      AUDIT_CLICKHOUSE_URL: http://clickhouse:8123
+      AUDIT_CLICKHOUSE_USER: ${CLICKHOUSE_AUDIT_WRITER_USER:-apex_audit_writer}
+      AUDIT_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_AUDIT_WRITER_PASSWORD}
+      AUDIT_CLICKHOUSE_DATABASE: audit
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    mem_limit: 512m
+
+  web:
+    image: apex-web:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/web/Dockerfile
+      args:
+        VITE_API_BASE_URL: /api/v1
+        VITE_GOOGLE_CLIENT_ID: ${IAM_GOOGLE_CLIENT_ID}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    mem_limit: 256m

@@ -146,6 +146,7 @@ pub fn giai_ma(bytes: &[u8]) -> Result<Option<SuKienLeadCapNhat>, Error> {
 pub async fn hen_cho_su_kien(
     leads: &PgPool,
     valkey: &mut MultiplexedConnection,
+    khoa: &str,
     su_kien: &SuKienLeadCapNhat,
 ) -> Result<usize, Error> {
     let hang: Option<TrangThaiLeadHienTai> = sqlx::query_as(
@@ -180,7 +181,7 @@ pub async fn hen_cho_su_kien(
         tree_id,
         counter_step,
     };
-    let so_hen = worker::hen_cho_lead(leads, valkey, &nguon).await?;
+    let so_hen = worker::hen_cho_lead(leads, valkey, khoa, &nguon).await?;
 
     if so_hen > 0 {
         tracing::info!(
@@ -201,6 +202,7 @@ pub async fn chay(
     cfg: &CauHinh,
     leads: &PgPool,
     valkey: &mut MultiplexedConnection,
+    khoa: &str,
 ) -> Result<(), Error> {
     let dia_chi = dia_chi_broker(&cfg.brokers)?;
     let phan_vung: Vec<i32> = (0..cfg.so_phan_vung).collect();
@@ -224,7 +226,7 @@ pub async fn chay(
     while let Some(lot) = stream.next().await {
         let lot = lot?;
         for tin in lot {
-            xu_ly_tin(leads, valkey, &tin).await?;
+            xu_ly_tin(leads, valkey, khoa, &tin).await?;
         }
     }
     Ok(())
@@ -234,6 +236,7 @@ pub async fn chay(
 async fn xu_ly_tin(
     leads: &PgPool,
     valkey: &mut MultiplexedConnection,
+    khoa: &str,
     tin: &ConsumeMessage,
 ) -> Result<(), Error> {
     let su_kien = match giai_ma(&tin.value) {
@@ -248,7 +251,7 @@ async fn xu_ly_tin(
             return Ok(());
         }
     };
-    match hen_cho_su_kien(leads, valkey, &su_kien).await {
+    match hen_cho_su_kien(leads, valkey, khoa, &su_kien).await {
         Ok(_) => Ok(()),
         Err(err) => {
             tracing::error!(lead_id = %su_kien.lead_id, "hẹn giờ SLA lỗi: {err}");
