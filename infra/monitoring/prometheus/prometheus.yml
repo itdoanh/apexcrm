@@ -1,0 +1,63 @@
+# Cau hinh Prometheus cho moi truong dev.
+#
+# Scrape cac service Go qua endpoint `/metrics`. Rust crate chua phuc vu
+# endpoint Prometheus o Giai doan 1 (xem `docs/06` §3.4).
+#
+# File nay duoc mount read-only vao container. Khong chua secret.
+
+global:
+  # 15 giay: du nhanh cho moi truong dev, khong ton phi khi len production.
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    env: dev
+    service: apexcrm
+
+scrape_configs:
+  # Prometheus tu theo doi chinh no.
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - localhost:9090
+
+  # IAM: xac thuc, phan quyen, manifest, danh ba.
+  - job_name: apex-iam
+    static_configs:
+      - targets:
+          - iam:8081
+        labels:
+          component: iam
+
+  # Lead: CRUD, nhap Excel/CSV, webhook, quy tac SLA.
+  - job_name: apex-leads
+    static_configs:
+      - targets:
+          - leads:8082
+        labels:
+          component: leads
+
+  # Thong bao: trung tam thong bao, WebSocket hub, bo gom tin.
+  - job_name: apex-notify
+    static_configs:
+      - targets:
+          - notify:8083
+        labels:
+          component: notify
+
+  # Valkey: bo dem va hang doi SLA. Valkey khong tu xuat `/metrics`, nen scrape
+  # qua exporter.
+  - job_name: valkey
+    static_configs:
+      - targets:
+          - valkey-exporter:9121
+        labels:
+          component: valkey
+
+  # ClickHouse: kho nhat ky kiem toan. Endpoint `/metrics` tren cong 9363 do
+  # khoi `prometheus` trong `infra/init/clickhouse/config.d/prometheus.xml` bat.
+  - job_name: clickhouse
+    static_configs:
+      - targets:
+          - clickhouse:9363
+        labels:
+          component: audit

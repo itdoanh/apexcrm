@@ -3,17 +3,28 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/apexfintech/crm/services/iam/internal/platform/metrics"
 )
 
 // NewRouter gắn toàn bộ endpoint IAM. Endpoint nghiệp vụ bắt buộc có Bearer token hợp lệ.
 // Đăng nhập và đăng ký bằng link mời là hai endpoint công khai, nhưng vẫn phải kèm Google ID token đã xác minh.
-func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger) http.Handler {
+//
+// metrics là nơi phu co so do Prometheus. Truyền nil thì bo qua `/metrics`.
+func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger, m *metrics.Metrics) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("GET /readyz", ready)
+
+	// So do Prometheus. Khong xac thuc: chi scrape noi bo moi duoc truy cap.
+	if m != nil {
+		mux.Handle("GET /metrics", m.Handler())
+	}
 
 	mux.HandleFunc("POST /api/v1/auth/google", h.LoginGoogle)
 	mux.HandleFunc("POST /api/v1/invitations/accept", h.AcceptInvite)
@@ -38,5 +49,22 @@ func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger) http.Han
 	mux.Handle("POST /api/v1/users/{id}/reactivate", auth(http.HandlerFunc(h.Reactivate)))
 	mux.Handle("POST /api/v1/users/{id}/transfer", auth(http.HandlerFunc(h.TransferUser)))
 
-	return withRequestID(withAccessLog(logger, withRecovery(logger, mux)))
+	return withRequestID(withAccessLog(logger, withRecovery(logger, mux), m))
+}
+
+// idPathSegment la mau UUID. Dung de chuan hoa duong dan trong so do.
+var idPathSegment = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// normalizePath chuan hoa duong dan de so do khong phan manh theo gia tri tham so.
+//
+// `/api/v1/users/01a22b72-...` va `/api/v1/users/9f1a4f2c-...` cung la mot
+// duong dan trong y nghia cua so do, nen gom ve `{id}`.
+func normalizePath(path string) string {
+	parts := strings.Split(path, "/")
+	for i, p := range parts {
+		if idPathSegment.MatchString(p) {
+			parts[i] = "{id}"
+		}
+	}
+	return strings.Join(parts, "/")
 }

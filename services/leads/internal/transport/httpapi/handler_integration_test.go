@@ -16,6 +16,7 @@ import (
 	"github.com/apexfintech/crm/services/leads/internal/crypto"
 	"github.com/apexfintech/crm/services/leads/internal/platform/clock"
 	"github.com/apexfintech/crm/services/leads/internal/platform/kafka"
+	"github.com/apexfintech/crm/services/leads/internal/platform/metrics"
 	"github.com/apexfintech/crm/services/leads/internal/platform/testdb"
 	"github.com/apexfintech/crm/services/leads/internal/repository"
 	"github.com/apexfintech/crm/services/leads/internal/service"
@@ -86,7 +87,7 @@ func newFixture(t *testing.T) *fixture {
 	ready := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	// Truyền kho dữ liệu thật làm nơi ghi nhật ký tầng 1, để test kiểm chứng
 	// được cả hai tầng nhật ký trên cùng một PostgreSQL.
-	srv := httptest.NewServer(NewRouter(h, ready, logger, repo))
+	srv := httptest.NewServer(NewRouter(h, ready, logger, repo, metrics.New()))
 	t.Cleanup(srv.Close)
 	return &fixture{t: t, pool: pool, repo: repo, svc: svc, srv: srv}
 }

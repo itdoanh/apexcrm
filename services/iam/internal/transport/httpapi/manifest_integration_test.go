@@ -12,12 +12,12 @@ import (
 // manifestResponse là cấu trúc phản hồi của GET /api/v1/session/manifest,
 // khai báo lại ở đây để test kiểm tra đúng hợp đồng mà client sẽ dùng.
 type manifestResponse struct {
-	Portal       string                       `json:"portal"`
-	User         domain.ManifestUser          `json:"user"`
-	Navigation   []domain.NavigationItem      `json:"navigation"`
-	Permissions  map[string]bool              `json:"permissions"`
-	FeatureFlags map[string]bool              `json:"feature_flags"`
-	Density      string                       `json:"density"`
+	Portal       string                  `json:"portal"`
+	User         domain.ManifestUser     `json:"user"`
+	Navigation   []domain.NavigationItem `json:"navigation"`
+	Permissions  map[string]bool         `json:"permissions"`
+	FeatureFlags map[string]bool         `json:"feature_flags"`
+	Density      string                  `json:"density"`
 }
 
 // getManifest gọi endpoint manifest và trả phản hồi đã giải mã.

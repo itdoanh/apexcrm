@@ -16,6 +16,7 @@ import (
 	"github.com/apexfintech/crm/services/iam/internal/platform/config"
 	"github.com/apexfintech/crm/services/iam/internal/platform/db"
 	"github.com/apexfintech/crm/services/iam/internal/platform/kafka"
+	"github.com/apexfintech/crm/services/iam/internal/platform/metrics"
 	"github.com/apexfintech/crm/services/iam/internal/platform/relay"
 	"github.com/apexfintech/crm/services/iam/internal/repository"
 	"github.com/apexfintech/crm/services/iam/internal/service"
@@ -96,7 +97,7 @@ func run(logger *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(handler, readyHandler(pool, kpub), logger),
+		Handler:           httpapi.NewRouter(handler, readyHandler(pool, kpub), logger, metrics.New()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

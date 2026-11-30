@@ -3,7 +3,10 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
 
+	"github.com/apexfintech/crm/services/notify/internal/platform/metrics"
 	"github.com/apexfintech/crm/services/notify/internal/platform/wshub"
 )
 
@@ -11,13 +14,20 @@ import (
 //
 // Mọi endpoint nghiệp vụ bắt buộc có Bearer token hợp lệ từ IAM. Kênh
 // WebSocket nằm trong namespace `notify` theo `docs/07` §5.
-func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger, hub *wshub.Hub) http.Handler {
+//
+// metrics là nơi phu co so do Prometheus. Truyền nil thì bo qua `/metrics`.
+func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger, hub *wshub.Hub, m *metrics.Metrics) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("GET /readyz", ready)
+
+	// So do Prometheus. Khong xac thuc: chi scrape noi bo moi duoc truy cap.
+	if m != nil {
+		mux.Handle("GET /metrics", m.Handler())
+	}
 
 	auth := h.requireAuth
 	mux.Handle("GET /api/v1/notifications", auth(http.HandlerFunc(h.ListNotifications)))
@@ -43,5 +53,19 @@ func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger, hub *wsh
 
 	// Thứ tự lớp bọc (ngoài trong cùng): mã yêu cầu → nhật ký truy cập
 	// → phục hồi panic.
-	return withRequestID(withAccessLog(logger, withRecovery(logger, mux)))
+	return withRequestID(withAccessLog(logger, withRecovery(logger, mux), m))
+}
+
+// idPathSegment la mau UUID. Dung de chuan hoa duong dan trong so do.
+var idPathSegment = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// normalizePath chuan hoa duong dan de so do khong phan manh theo gia tri tham so.
+func normalizePath(path string) string {
+	parts := strings.Split(path, "/")
+	for i, p := range parts {
+		if idPathSegment.MatchString(p) {
+			parts[i] = "{id}"
+		}
+	}
+	return strings.Join(parts, "/")
 }

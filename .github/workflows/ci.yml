@@ -1,0 +1,221 @@
+name: CI
+
+# Kiem chung toan bo monorepo tren moi push va pull request.
+#
+# Chay that: xem `.ai/logs/2026-11-30_17-ha-tang-trien-khai-va-web-frontend.md`.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+# Huy workflow cu neu mot job khac that bai, de khong ton phi.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+  RUST_VERSION: "1.98"
+
+jobs:
+  go:
+    name: Go - lint va test (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [iam, leads, notify]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    # Test tich hop Go can PostgreSQL that. Dung service container cua GitHub
+    # Actions de khong phai tu dung may.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: apex
+          POSTGRES_PASSWORD: apex_test_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U apex -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: services/${{ matrix.service }}/go.sum
+
+      # extension `ltree` va `pgcrypto` cho schema don giac to chuc.
+      - name: Cai extension PostgreSQL
+        run: |
+          docker exec ${{ job.services.postgres.id }} \
+            psql -U apex -d postgres -c "CREATE EXTENSION IF NOT EXISTS ltree; CREATE EXTENSION IF NOT EXISTS pgcrypto;"
+
+      # gofmt phai rong: dung luon in ra danh sach file sai dinh dang.
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "File chua dung dinh dang gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test -race
+        run: go test -race ./...
+
+      # Test tich hop Go can PostgreSQL that. `testdb.New` tao database rieng cho
+      # tung test nen chi can mot server PostgreSQL.
+      - name: go test -race (co PostgreSQL)
+        env:
+          IAM_TEST_ADMIN_URL: postgres://apex:apex_test_password@127.0.0.1:5432/postgres
+          LEADS_TEST_ADMIN_URL: postgres://apex:apex_test_password@127.0.0.1:5432/postgres
+          NOTIFY_TEST_ADMIN_URL: postgres://apex:apex_test_password@127.0.0.1:5432/postgres
+        run: go test -race ./...
+
+  rust:
+    name: Rust - lint va test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates
+    # Test tich hop can PostgreSQL, Valkey, Kafka va ClickHouse that. Dung service
+    # container cua GitHub Actions de khong phai tu dung may.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: apex
+          POSTGRES_PASSWORD: apex_test_password
+          POSTGRES_DB: apexcrm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U apex -d apexcrm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+
+      # extension `ltree` va `pgcrypto` cho schema don giac to chuc.
+      - name: Cai extension PostgreSQL
+        run: |
+          docker exec ${{ job.services.postgres.id }} \
+            psql -U apex -d apexcrm -c "CREATE EXTENSION IF NOT EXISTS ltree; CREATE EXTENSION IF NOT EXISTS pgcrypto;"
+
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Khoa hang doi rieng cho test: worker SLA cua moi truong dung `sla:queue`,
+      # test dung `sla:queue:test` de khong tranh nhau.
+      - name: cargo test
+        env:
+          SLA_TEST_DATABASE_URL: postgres://apex:apex_test_password@127.0.0.1:5432/apexcrm
+          SLA_TEST_VALKEY_URL: redis://127.0.0.1:6379
+          POOL_TEST_DATABASE_URL: postgres://apex:apex_test_password@127.0.0.1:5432/apexcrm
+          POOL_TEST_VALKEY_URL: redis://127.0.0.1:6379
+          ROUTING_TEST_DATABASE_URL: postgres://apex:apex_test_password@127.0.0.1:5432/apexcrm
+          LEADS_TEST_DATABASE_URL: postgres://apex:apex_test_password@127.0.0.1:5432/apexcrm
+          ROUTING_TEST_VALKEY_URL: redis://127.0.0.1:6379
+        run: cargo test --workspace --locked
+
+  secret:
+    name: Quet ro bi mat (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  web:
+    name: Web - lint va test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: npm ci
+        run: npm ci
+
+      - name: typecheck
+        run: npm run typecheck
+
+      - name: npm test
+        run: npm run test -- --run
+
+      - name: npm run build
+        run: npm run build
+
+  image:
+    name: Docker image (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { name: iam, dockerfile: infra/docker/iam/Dockerfile }
+          - { name: leads, dockerfile: infra/docker/leads/Dockerfile }
+          - { name: notify, dockerfile: infra/docker/notify/Dockerfile }
+          - { name: distribution, dockerfile: infra/docker/distribution/Dockerfile }
+          - { name: pool, dockerfile: infra/docker/pool/Dockerfile }
+          - { name: sla, dockerfile: infra/docker/sla/Dockerfile }
+          - { name: audit, dockerfile: infra/docker/audit/Dockerfile }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -f ${{ matrix.target.dockerfile }} -t apex-${{ matrix.target.name }}:ci .
+
+      # Khong push image trong CI cong khai: can secret registry va se ton
+      # phu luc. Push duoc them o job trien khai sau khi co secret.

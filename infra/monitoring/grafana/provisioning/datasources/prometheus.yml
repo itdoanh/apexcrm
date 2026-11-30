@@ -1,0 +1,16 @@
+# Tu dong nap datasource cho Grafana.
+#
+# Grafana lay danh sach datasource tu file nay, khong can thao tac tay.
+# Khong chua secret: Prometheus noi bo, khong co xac thuc.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s

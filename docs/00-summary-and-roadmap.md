@@ -25,7 +25,7 @@ Apex Fintech CRM **KHÔNG phải CRM bán lẻ tiêu chuẩn**. Đó là hệ th
 | **1** | **Strict Identity Separation** | Tách biệt Admin & Business User hoàn toàn | JWT Issuer, DB Schema, Cổng riêng |
 | **2** | **Zero-Trust PII & BOLA Guard** | Bảo vệ dữ liệu khách hàng & chống unauthorized access | DTO masked, Data Scope Guard, IDOR test |
 | **3** | **Policy-Driven Hierarchy** | Quyền tính từ cây, không hard-code | ltree, Org Path cache, Dynamic manifest |
-| **4** | **Zero-Omission Auditability** | 100% ghi log, không bỏ sót | Kafka → ClickHouse, APPEND-ONLY |
+| **4** | **Zero-Omission Auditability** | 100% ghi log, không bỏ sót | PostgreSQL Outbox → ClickHouse, APPEND-ONLY |
 | **5** | **Polyglot Performance** | Dùng đúng công nghệ cho bài toán | Go (IAM), Rust (Distribution/Pool/SLA), React (Web) |
 
 ---
@@ -60,7 +60,7 @@ c:\code\apexcrm\docs\
 | **Data Pool (Kho số)** | Đa tầng, Keyset pagination, Atomic claim, Rate limit 10/1h | 🔴 P0 |
 | **SLA Automation** | Trạng thái động, Đếm (Lần 1/2/3), Thu hồi tự động | 🔴 P0 |
 | **Notification System** | 7 nhóm, 3 tầng config, Digest (5m/15m/1h), Real-time | 🔴 P0 |
-| **Audit Log Pipeline** | 100% ghi log, Kafka → ClickHouse, APPEND-ONLY | 🔴 P0 |
+| **Audit Log Pipeline** | 100% ghi log, PostgreSQL Outbox → ClickHouse, APPEND-ONLY | 🔴 P0 |
 | **Web UI** | Trang chủ, Quản lý nhân sự, Phân bổ data, Kho số, Thông báo | 🔴 P0 |
 | **Design System & UI Blueprint** | Tokens, Shell, 8 màn hình trọng yếu (xem file 07) | 🔴 P0 |
 | **Infrastructure** | K8s (Single Region VN), PostgreSQL, Valkey, Kafka, ClickHouse | 🔴 P0 |

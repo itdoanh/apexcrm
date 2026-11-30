@@ -1,0 +1,56 @@
+# File này giảm bối cảnh gửi cho Docker daemon.
+#
+# Lưu ý: `.env` đã bị loại ở đây, nhưng service KHÔNG được bake secret vào
+# image. Bí mật truyền qua biến môi trường lúc runtime (`docker compose`),
+# không qua `ARG`/`ENV` lúc build.
+
+# Git
+.git/
+.github/
+.gitignore
+
+# AI và tài liệu nội bộ (không cần trong image)
+.ai/
+.cursor/
+AGENTS.md
+
+# Build output
+**/target/
+**/node_modules/
+**/dist/
+**/build/
+**/.vite/
+**/*.tsbuildinfo
+
+# Bí mật và cấu hình cục bộ
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+*.p12
+secrets/
+
+# Dữ liệu cục bộ
+pgdata/
+minio-data/
+clickhouse-data/
+kafka-data/
+valkey-data/
+tmp/
+.tmp/
+
+# Log và file rác
+*.log
+*.out
+coverage/
+
+# Trình soạn thảo và hệ điều hành
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
+desktop.ini
+__pycache__/
+*.pyc

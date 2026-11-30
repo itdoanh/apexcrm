@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/apexfintech/crm/services/iam/internal/domain"
+	"github.com/apexfintech/crm/services/iam/internal/platform/metrics"
 )
 
 type ctxKey int
@@ -66,11 +67,21 @@ func newRequestID() string {
 }
 
 // withAccessLog ghi nhật ký JSON cho mọi request. Không ghi header, body hay token.
-func withAccessLog(logger *slog.Logger, next http.Handler) http.Handler {
+//
+// Khi `m` khác nil, middleware này cung cap them so do Prometheus cho
+// phuong thuc, duong dan chuan hoa, ma trang thai va do tre.
+func withAccessLog(logger *slog.Logger, next http.Handler, m *metrics.Metrics) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		if m != nil {
+			m.IncInFlight()
+			defer m.DecInFlight()
+		}
 		next.ServeHTTP(rec, r)
+		if m != nil {
+			m.ObserveRequest(r.Method, normalizePath(r.URL.Path), rec.status, time.Since(start))
+		}
 		logger.InfoContext(r.Context(), "yêu cầu HTTP",
 			"request_id", requestIDFrom(r.Context()),
 			"method", r.Method,

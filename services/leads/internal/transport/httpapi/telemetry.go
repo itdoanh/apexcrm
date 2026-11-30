@@ -11,6 +11,7 @@ import (
 
 	"github.com/apexfintech/crm/services/leads/internal/domain"
 	"github.com/apexfintech/crm/services/leads/internal/platform/ids"
+	"github.com/apexfintech/crm/services/leads/internal/platform/metrics"
 )
 
 // deviceIDHeader là header mà client gửi mã thiết bị.
@@ -59,14 +60,21 @@ type actorHolder struct {
 //
 // Ghi nhật ký thất bại không làm hỏng request: người gọi vẫn nhận được phản
 // hồi, lỗi chỉ được ghi log để Admin biết có khoảng trống telemetry.
-func withTelemetry(sink AuditSink, logger *slog.Logger, next http.Handler, timeout time.Duration) http.Handler {
+func withTelemetry(sink AuditSink, logger *slog.Logger, next http.Handler, timeout time.Duration, m *metrics.Metrics) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		holder := &actorHolder{}
 		ctx := context.WithValue(r.Context(), ctxKeyActorHolder, holder)
+		if m != nil {
+			m.IncInFlight()
+			defer m.DecInFlight()
+		}
 		next.ServeHTTP(rec, r.WithContext(ctx))
 
+		if m != nil {
+			m.ObserveRequest(r.Method, normalizePath(r.URL.Path), rec.status, time.Since(start))
+		}
 		if sink == nil {
 			return
 		}

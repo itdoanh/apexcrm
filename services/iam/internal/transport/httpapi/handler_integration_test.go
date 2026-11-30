@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apexfintech/crm/services/iam/internal/domain"
+	"github.com/apexfintech/crm/services/iam/internal/platform/metrics"
 	"github.com/apexfintech/crm/services/iam/internal/platform/testdb"
 	"github.com/apexfintech/crm/services/iam/internal/repository"
 	"github.com/apexfintech/crm/services/iam/internal/service"
@@ -79,7 +80,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatalf("khởi tạo handler: %v", err)
 	}
 	ready := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
-	server := httptest.NewServer(httpapi.NewRouter(h, ready, logger))
+	server := httptest.NewServer(httpapi.NewRouter(h, ready, logger, metrics.New()))
 	t.Cleanup(server.Close)
 	return &env{server: server, svc: svc, clock: clock}
 }

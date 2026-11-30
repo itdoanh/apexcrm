@@ -1,0 +1,134 @@
+/*
+ * Design tokens cua Apex Fintech CRM.
+ *
+ * Nguon su that: docs/07 §2. Khoa mau 2 portal tach biet: CRM Portal dung
+ * Cobalt, System Admin Portal dung Violet. Khong bao gio dung chung mot
+ * bien `primary` cho ca 2 bundle.
+ *
+ * Tailwind v4: khai bao token trong `@theme` de sinh utility tu dong.
+ */
+
+@import "tailwindcss";
+
+@theme {
+  /* --- Typography (docs/07 §2.2) --- */
+  --font-sans: "Inter", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --text-page-title: 1.25rem; /* 20px */
+  --text-page-title--line-height: 1.75rem;
+  --text-page-title--font-weight: 600;
+
+  --text-section: 0.9375rem; /* 15px */
+  --text-section--line-height: 1.375rem;
+  --text-section--font-weight: 600;
+
+  --text-table-head: 0.6875rem; /* 11px */
+  --text-table-head--line-height: 1rem;
+  --text-table-head--font-weight: 600;
+
+  --text-body-compact: 0.8125rem; /* 13px */
+  --text-body-compact--line-height: 1.25rem;
+
+  --text-body-comfortable: 0.875rem; /* 14px */
+  --text-body-comfortable--line-height: 1.375rem;
+
+  /* --- Spacing / Radius (docs/07 §2.3) --- */
+  --radius-card: 0.625rem; /* 10px */
+  --radius-control: 0.375rem; /* 6px */
+
+  --shadow-layer-2: 0 8px 24px rgb(0 0 0 / 0.12);
+}
+
+/*
+ * Bang mau CRM Portal. Bien `light` va `dark` cua Tailwind v4 de chuyen
+ * theme bang class `dark` tren phan tu goc.
+ */
+:root {
+  --surface-bg: #f8fafc;
+  --surface-card: #ffffff;
+  --primary: #1e40af;
+  --primary-hover: #1e3a8a;
+  --accent-gold: #d97706;
+  --accent-danger: #dc2626;
+  --border: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-muted: #64748b;
+  --status-success: #10b981;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --status-info: #0ea5e9;
+  --status-neutral: #64748b;
+}
+
+.dark {
+  --surface-bg: #0b1120;
+  --surface-card: #111827;
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --accent-gold: #f59e0b;
+  --accent-danger: #ef4444;
+  --border: #1f2937;
+  --text-primary: #f1f5f9;
+  --text-muted: #94a3b8;
+  --status-success: #10b981;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --status-info: #0ea5e9;
+  --status-neutral: #64748b;
+}
+
+/*
+ * Bang mau System Admin Portal: dark-first, accent Violet. Chi ap dung trong
+ * bundle `admin`, khong dung chung voi CRM Portal.
+ */
+.admin-portal {
+  --surface-bg: #090d16;
+  --surface-card: #111625;
+  --primary: #7c3aed;
+  --primary-hover: #8b5cf6;
+  --accent-gold: #f59e0b;
+  --accent-danger: #dc2626;
+  --border: #1e2436;
+  --text-primary: #e2e8f0;
+  --text-muted: #94a3b8;
+  --status-success: #10b981;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --status-info: #0ea5e9;
+  --status-neutral: #64748b;
+  --diff-added: #06b6d4;
+}
+
+/*
+ * Utility cho so lieu tai chinh. Bat buoc tabular-nums cho SĐT, mã nhân viên,
+ * so tien, lot, dem nguoc SLA, cooldown kho so (docs/07 §2.2).
+ */
+@utility numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* Bang data: hairline 1px, khong drop shadow (docs/07 §2.3). */
+@utility surface-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+@utility text-muted {
+  color: var(--text-muted);
+}
+
+@utility text-primary {
+  color: var(--text-primary);
+}
+
+@utility bg-surface {
+  background-color: var(--surface-bg);
+}
+
+@utility border-hairline {
+  border-color: var(--border);
+}

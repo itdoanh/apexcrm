@@ -17,6 +17,7 @@ import (
 	"github.com/apexfintech/crm/services/notify/internal/platform/config"
 	"github.com/apexfintech/crm/services/notify/internal/platform/db"
 	"github.com/apexfintech/crm/services/notify/internal/platform/kafka"
+	"github.com/apexfintech/crm/services/notify/internal/platform/metrics"
 	"github.com/apexfintech/crm/services/notify/internal/platform/relay"
 	"github.com/apexfintech/crm/services/notify/internal/platform/valkeycache"
 	"github.com/apexfintech/crm/services/notify/internal/platform/wshub"
@@ -151,7 +152,7 @@ func run(logger *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(handler, readyHandler(pool, cache, kpub), logger, hub),
+		Handler:           httpapi.NewRouter(handler, readyHandler(pool, cache, kpub), logger, hub, metrics.New()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
