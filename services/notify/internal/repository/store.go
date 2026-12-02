@@ -99,9 +99,11 @@ func scanNotification(row pgx.Row) (domain.Notification, error) {
 func (t *txStore) ListNotifications(ctx context.Context, q service.NotificationQuery) ([]domain.Notification, error) {
 	args := []any{q.RecipientUserID}
 	query := `SELECT ` + notificationColumns + ` FROM user_notifications WHERE recipient_user_id = $1::uuid`
-	if q.Category != "" {
-		args = append(args, q.Category)
-		query += fmt.Sprintf(` AND category = $%d`, len(args))
+	if len(q.Categories) > 0 {
+		// `category = ANY(...)` dùng chung một tham số mảng, nên số phần tử
+		// không phụ thuộc độ dài danh sách.
+		args = append(args, q.Categories)
+		query += fmt.Sprintf(` AND category = ANY($%d::text[])`, len(args))
 	}
 	if q.OnlyUnread {
 		query += ` AND is_read = FALSE`
@@ -576,16 +578,19 @@ func (t *txStore) InsertOutbox(ctx context.Context, ev service.OutboxEvent) erro
 }
 
 // InsertDigestEvent ghi một sự kiện vào bảng đệm cho bộ gom tin.
-func (t *txStore) InsertDigestEvent(ctx context.Context, eventCode, userID, orgPath string, data map[string]any, now time.Time) error {
+//
+// `treeID` lưu cây của sự kiện, để bộ gom tin phân giải được tầng cấu hình theo
+// cây khi gom. Giá trị 0 nghĩa là không xác định được cây.
+func (t *txStore) InsertDigestEvent(ctx context.Context, eventCode, userID, orgPath string, treeID int64, data map[string]any, now time.Time) error {
 	body, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("mã hóa dữ liệu sự kiện: %w", err)
 	}
 	_, err = t.tx.Exec(ctx,
 		`INSERT INTO notification_events
-		    (event_code, user_id, org_path, event_data, event_timestamp)
-		 VALUES ($1, $2::uuid, NULLIF($3, '')::text::ltree, $4::jsonb, $5)`,
-		eventCode, userID, orgPath, string(body), now)
+		    (event_code, user_id, org_path, tree_id, event_data, event_timestamp)
+		 VALUES ($1, $2::uuid, NULLIF($3, '')::text::ltree, NULLIF($4, 0), $5::jsonb, $6)`,
+		eventCode, userID, orgPath, treeID, string(body), now)
 	return mapErr("ghi sự kiện chờ gom", err)
 }
 
@@ -595,7 +600,8 @@ func (t *txStore) InsertDigestEvent(ctx context.Context, eventCode, userID, orgP
 // `eventCode` rỗng nghĩa là không lọc theo mã sự kiện.
 func (t *txStore) PendingDigestGroups(ctx context.Context, since time.Time, eventCode string) ([]service.DigestGroup, error) {
 	args := []any{since}
-	query := `SELECT DISTINCT event_code, user_id::text, COALESCE(org_path::text, '')
+	query := `SELECT DISTINCT event_code, user_id::text, COALESCE(org_path::text, ''),
+	                   COALESCE(tree_id, 0)
 	            FROM notification_events
 	           WHERE aggregated_into_notification_id IS NULL
 	             AND discarded_at IS NULL
@@ -615,7 +621,7 @@ func (t *txStore) PendingDigestGroups(ctx context.Context, since time.Time, even
 	var out []service.DigestGroup
 	for rows.Next() {
 		var g service.DigestGroup
-		if err := rows.Scan(&g.EventCode, &g.RecipientUserID, &g.OrgPath); err != nil {
+		if err := rows.Scan(&g.EventCode, &g.RecipientUserID, &g.OrgPath, &g.TreeID); err != nil {
 			return nil, mapErr("quét nhóm sự kiện chờ gom", err)
 		}
 		out = append(out, g)

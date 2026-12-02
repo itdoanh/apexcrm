@@ -11,7 +11,7 @@ use tonic::{Request, Response, Status};
 
 use crate::claim::KhoaGiaiMa;
 use crate::kho::{ConTroKho, TrangKhoSo};
-use crate::{KetQuaNhan, NguoiGoi, claim, kho, store, tra_kho};
+use crate::{KetQuaNhan, NguoiGoi, claim, han_muc, kho, store, tra_kho};
 
 /// Mã sinh từ `proto/apex/pool/v1/pool.proto`.
 pub mod pb {
@@ -21,8 +21,8 @@ pub mod pb {
 
 use pb::pool_service_server::PoolService;
 use pb::{
-    ClaimPoolLeadRequest, ClaimPoolLeadResponse, ListPoolLeadsRequest, ListPoolLeadsResponse,
-    ReturnPoolLeadRequest, ReturnPoolLeadResponse,
+    ClaimPoolLeadRequest, ClaimPoolLeadResponse, GetPoolQuotaRequest, GetPoolQuotaResponse,
+    ListPoolLeadsRequest, ListPoolLeadsResponse, ReturnPoolLeadRequest, ReturnPoolLeadResponse,
 };
 
 /// Số mục tối đa mỗi trang khi người gọi không chỉ định.
@@ -311,5 +311,29 @@ impl PoolService for DichVuKho {
             })),
             Err(e) => Err(Status::internal(format!("trả lead về kho: {e}"))),
         }
+    }
+
+    /// Đọc trạng thái hạn mức nhận số của người gọi.
+    ///
+    /// Lời gọi này chỉ đọc, không tăng bộ đếm, nên màn hình kho số gọi được mỗi
+    /// lần mở mà không ảnh hưởng lượt nhận của người dùng.
+    async fn get_pool_quota(
+        &self,
+        req: Request<GetPoolQuotaRequest>,
+    ) -> Result<Response<GetPoolQuotaResponse>, Status> {
+        let nguoi = nguoi_goi(&req)?;
+
+        let mut valkey = self.valkey.lock().await;
+        let trang_thai = han_muc::trang_thai_han_muc(&self.leads, &mut valkey, &nguoi)
+            .await
+            .map_err(|e| Status::internal(format!("đọc hạn mức kho số: {e}")))?;
+
+        Ok(Response::new(GetPoolQuotaResponse {
+            used: trang_thai.used,
+            limit: trang_thai.limit,
+            cooldown_remaining_seconds: trang_thai.cooldown_remaining_seconds,
+            max_active_leads_cap: trang_thai.max_active_leads_cap.unwrap_or(-1),
+            active_leads: trang_thai.active_leads,
+        }))
     }
 }

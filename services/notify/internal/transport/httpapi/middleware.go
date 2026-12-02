@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -44,6 +46,33 @@ type statusRecorder struct {
 func (s *statusRecorder) WriteHeader(code int) {
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
+}
+
+// Hijack chuyển giao quyền chiếm kết nối TCP cho client.
+//
+// WebSocket upgrade (RFC 6455) cần `http.Hijacker` để giành quyền đọc/ghi
+// trực tiếp trên socket. `statusRecorder` bọc `ResponseWriter`, nên nếu không
+// hiện thực `Hijack` thì thư viện WebSocket không thể nâng cấp kết nối và
+// trả lỗi 500.
+//
+// Hiện thực `Hijack` bằng cách chuyển tiếp xuống `ResponseWriter` gốc khi
+// nó hỗ trợ. Trường hợp không hỗ trợ thì trả lỗi rõ ràng thay vì panic.
+func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := s.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("lớp ghi phản hồi không hỗ trợ nâng cấp WebSocket")
+	}
+	return hj.Hijack()
+}
+
+// Flush đẩy dữ liệu đã ghi ra ngay.
+//
+// Một số handler cần phản hồi dạng streaming. `Flush` cho phép chúng làm vậy
+// mà không phải kiểm tra kiểu của `ResponseWriter` gốc mỗi lần.
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 // withRequestID gán mã yêu cầu duy nhất cho mỗi request và trả về cho client.

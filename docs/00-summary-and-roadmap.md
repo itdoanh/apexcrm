@@ -43,7 +43,6 @@ c:\code\apexcrm\docs\
 ├── 06-technology-stack.md          ← Ma trận công nghệ, HTTP/3, gRPC, WebGPU, WASM
 ├── 07-frontend-design-system.md    ← Frontend, Design Tokens, UI Blueprint 8 màn hình
 ├── README.md                      ← Index & hướng dẫn đọc theo vai trò
-└── PENDING-QUESTIONS.md           ← 23 câu hỏi cần PO/Tech Lead trả lời
 ```
 
 ---
@@ -135,7 +134,7 @@ c:\code\apexcrm\docs\
 
 ## 📊 5. TIMELINE PHÁT TRIỂN PHASE 1 (12 tuần)
 
-> Đã đồng bộ với Master SAD (`yeucau.md` §11.1): Giai đoạn 1 = **10–12 tuần**.
+> Đã đồng bộ với đặc tả nghiệp vụ (§11.1): Giai đoạn 1 = **10–12 tuần**.
 > Nếu giữ mốc 6 tháng thì rủi ro trượt tiến độ cao vì thiếu ~50% nhân lực so với 22 FTE.
 
 ```
@@ -213,7 +212,7 @@ QA (4 engineers):
 
 ### 7.1 Tuần Này (Nov 28 - Dec 4)
 
-- [ ] **Bạn review 9 file tài liệu** (00-07 + README + PENDING-QUESTIONS), ghi chú câu hỏi
+- [ ] **Bạn review 9 file tài liệu** (00-07 + README), ghi chú câu hỏi
 - [ ] **Trả lời 20+ pending questions** từ các file
 - [ ] **Confirm ngôn ngữ, tech stack** (Go vs Rust ratio)
 - [ ] **Assign PO, Tech Lead** tham gia review
@@ -257,7 +256,7 @@ QA (4 engineers):
 
 ## ✅ CHECKLIST TỔNG QUÁT
 
-- [ ] **8 Design Documents** (00-07 + README + PENDING-QUESTIONS) đã tạo xong (~200 KB)
+- [ ] **8 Design Documents** (00-07 + README) đã tạo xong (~200 KB)
 - [ ] **Tất cả Pending Questions** (20+) được liệt kê rõ ràng
 - [ ] **Team review** hoàn thành trong 1-2 tuần
 - [ ] **Final design approved** từ PO, CTO, Tech Lead

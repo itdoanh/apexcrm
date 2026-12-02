@@ -32,6 +32,11 @@ var MandatoryEventCodes = map[string]bool{
 	EventPayrollLocked:       true,
 	EventSLAComplianceAlert:  true,
 	EventLeadReclaimedToPool: true,
+	// `PASSWORD_SETUP_REQUIRED` luôn giao tức thời: link đặt mật khẩu kèm
+	// token chỉ tồn tại hạn 7 ngày, nếu gom tin thì nhân sự có thể phải chờ
+	// hàng giờ mới thấy thông báo, hoặc thậm chí không thấy nếu họ tắt nhóm
+	// thông báo đó.
+	EventPasswordSetupRequired: true,
 }
 
 // IsMandatoryEvent cho biết mã sự kiện có bắt buộc không.
@@ -51,9 +56,34 @@ func IsMandatoryEvent(eventCode string) bool {
 //
 // Khi không tầng nào quyết định, dùng chế độ giao mặc định của loại sự kiện.
 // Sự kiện bắt buộc luôn được giao tức thời và bật âm thanh, bất kể cấu hình.
+//
+// Hàm này KHÔNG xét tầng cấu cây. Dùng `ResolvePolicyWithTree` để phân giải đầy
+// đủ, kèm tầng cấu hình theo cây của System Admin.
 func ResolvePolicy(eventCode string, candidates []PolicyCandidate) EffectivePolicy {
 	code := NormalizeEventCode(eventCode)
+	return resolvePolicy(code, candidates, nil)
+}
 
+// ResolvePolicyWithTree phân giải chính sách hiệu lực kèm tầng cấu hình cây.
+//
+// `tree` là dòng chính sách cấp cây của System Admin. Nil nghĩa là cây đó chưa
+// có cấu hình riêng.
+//
+// Thứ tự ưu tiên đầy đủ:
+// `GLOBAL_ADMIN` (khoá) → `TREE` (khoá) → `ORG_NODE_ANCESTOR` (khoá) →
+// `USER_PERSONAL` → `ORG_NODE_ANCESTOR` → `TREE` → mặc định.
+func ResolvePolicyWithTree(
+	eventCode string, candidates []PolicyCandidate, tree *TreePolicyCandidate,
+) EffectivePolicy {
+	code := NormalizeEventCode(eventCode)
+	return resolvePolicy(code, candidates, tree)
+}
+
+// resolvePolicy là phần lõi của phân giải, dùng chung cho cả bản 3 tầng và
+// bản có tầng cây.
+//
+// `tree` là dòng chính sách cấp cây. Nil nghĩa là không có tầng cây.
+func resolvePolicy(code string, candidates []PolicyCandidate, tree *TreePolicyCandidate) EffectivePolicy {
 	var admin *PolicyCandidate
 	var ancestor *PolicyCandidate
 	var personal *PolicyCandidate
@@ -78,15 +108,20 @@ func ResolvePolicy(eventCode string, candidates []PolicyCandidate) EffectivePoli
 		}
 	}
 
-	// Tầng 1: System Admin.
+	// Tầng 1: System Admin toàn hệ thống.
 	if admin != nil && admin.LockSubordinate {
 		return effectiveFrom(code, *admin, admin.ScopeType, admin.LockSubordinate)
 	}
-	// Tầng 2: cấp trên.
+	// Tầng 2: cấu hình theo cây. Nếu khoá thì cấp trên và cá nhân trong cây
+	// không được ghi đè.
+	if tree != nil && tree.LockSubordinate {
+		return ApplyTreePolicy(EffectivePolicy{EventCode: code}, tree)
+	}
+	// Tầng 3: cấp trên.
 	if ancestor != nil && ancestor.LockSubordinate {
 		return effectiveFrom(code, *ancestor, ancestor.ScopeType, ancestor.LockSubordinate)
 	}
-	// Tầng 3: cá nhân. Có cá nhân thì cá nhân quyết định.
+	// Tầng 4: cá nhân. Có cá nhân thì cá nhân quyết định.
 	if personal != nil {
 		return effectiveFrom(code, *personal, personal.ScopeType, false)
 	}
@@ -94,6 +129,10 @@ func ResolvePolicy(eventCode string, candidates []PolicyCandidate) EffectivePoli
 	// vì cấp trên chỉ bị bỏ qua khi người dùng tự đặt chính sách khác.
 	if ancestor != nil {
 		return effectiveFrom(code, *ancestor, ancestor.ScopeType, false)
+	}
+	// Không có tầng nào quyết định: dùng cấu hình theo cây nếu có.
+	if tree != nil {
+		return ApplyTreePolicy(EffectivePolicy{EventCode: code}, tree)
 	}
 	// Không có tầng nào quyết định: dùng mặc định của loại sự kiện.
 	defaults := EffectivePolicy{

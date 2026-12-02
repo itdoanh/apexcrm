@@ -114,12 +114,12 @@ func (h *Handler) requireAuth(next http.Handler) http.Handler {
 			writeError(w, h.logger, r, fmt.Errorf("thiếu token: %w", ErrSessionInvalid))
 			return
 		}
-		userID, err := h.tokens.Parse(raw)
+		claims, err := h.tokens.ParseClaims(raw)
 		if err != nil {
 			writeError(w, h.logger, r, err)
 			return
 		}
-		user, err := h.svc.AuthenticateUser(r.Context(), userID)
+		user, err := h.svc.AuthenticateUser(r.Context(), claims.Subject)
 		if err != nil {
 			// Hồ sơ không tồn tại hoặc không còn ACTIVE đều coi là phiên không hợp lệ.
 			if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) {
@@ -127,6 +127,17 @@ func (h *Handler) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 			writeError(w, h.logger, r, err)
+			return
+		}
+		// Số thứ tự phiên trong token phải khớp với giá trị đang hiệu lực
+		// trong CSDL. Nếu lệch thì token đã bị thu hồi: nhân sự nghỉ việc,
+		// bị khoá tài khoản, đăng xuất, hoặc quản lý đổi mật khẩu.
+		//
+		// PostgreSQL là nguồn sự thật nên kiểm tra ở đây giúp phiên bị thu hồi
+		// ngay cả khi gọi thẳng IAM, không phụ thuộc bộ đệm Valkey của
+		// Gateway.
+		if claims.TokenVersion != user.TokenVersion {
+			writeError(w, h.logger, r, fmt.Errorf("phiên đã bị thu hồi: %w", ErrSessionInvalid))
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyUser, user)

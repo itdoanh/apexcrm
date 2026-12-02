@@ -1,11 +1,17 @@
 /*
- * Design tokens cua Apex Fintech CRM.
+ * Design tokens cua Apex Fintech CRM — kien truc 3 tang.
  *
- * Nguon su that: docs/07 §2. Khoa mau 2 portal tach biet: CRM Portal dung
- * Cobalt, System Admin Portal dung Violet. Khong bao gio dung chung mot
- * bien `primary` cho ca 2 bundle.
+ * Nguon su that: docs/07 §2 va `khungthietkeuiux.md` Phan 1.2.
  *
- * Tailwind v4: khai bao token trong `@theme` de sinh utility tu dong.
+ *   1. Primitive Tokens  — mau goc, ten theo gia tri (blue-500, gray-900).
+ *   2. Semantic Tokens   — gan chuc nang (buc mat chinh, chu tieu de, vien moi).
+ *   3. Component Tokens  — gan vao tung thanh phan (nut chinh, the).
+ *
+ * Khi doi Theme chi can thay bang Semantic Tokens; Primitive khong doi.
+ *
+ * Tailwind v4: token khai bao trong `@theme` de sinh utility tu dong.
+ * Cac token runtime (Primitive + Semantic) nam trong `:root` / `.dark` va duoc
+ * doc qua `var()` de doi theme ma khong can build lai.
  */
 
 @import "tailwindcss";
@@ -33,102 +39,474 @@
   --text-body-comfortable: 0.875rem; /* 14px */
   --text-body-comfortable--line-height: 1.375rem;
 
-  /* --- Spacing / Radius (docs/07 §2.3) --- */
-  --radius-card: 0.625rem; /* 10px */
-  --radius-control: 0.375rem; /* 6px */
+  /* --- Spatial: luoi 8px (khungthietkeuiux.md §1.3) --- */
+  --radius-control: 0.5rem; /* 8px — input, button */
+  --radius-card: 0.75rem; /* 12px — the */
+  --radius-panel: 1rem; /* 16px — panel lon, sheet */
+  --radius-pill: 9999px; /* badge */
 
   --shadow-layer-2: 0 8px 24px rgb(0 0 0 / 0.12);
+  --shadow-layer-3: 0 24px 56px rgb(0 0 0 / 0.18);
+
+  /* --- Motion: khoang vang 150-300ms (khungthietkeuiux.md Phan 5.4) --- */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 150ms;
+  --duration-base: 200ms;
+  --duration-slow: 280ms;
 }
 
-/*
- * Bang mau CRM Portal. Bien `light` va `dark` cua Tailwind v4 de chuyen
- * theme bang class `dark` tren phan tu goc.
- */
+/* ========================================================================
+ * TANG 1 — PRIMITIVE TOKENS (mau goc, khong doi theo theme)
+ * ======================================================================== */
 :root {
-  --surface-bg: #f8fafc;
-  --surface-card: #ffffff;
-  --primary: #1e40af;
-  --primary-hover: #1e3a8a;
-  --accent-gold: #d97706;
-  --accent-danger: #dc2626;
-  --border: #e2e8f0;
-  --text-primary: #0f172a;
-  --text-muted: #64748b;
-  --status-success: #10b981;
-  --status-warning: #f59e0b;
-  --status-danger: #ef4444;
-  --status-info: #0ea5e9;
-  --status-neutral: #64748b;
+  /* Blue — Cobalt, accent cua CRM Portal */
+  --p-blue-50: #eff6ff;
+  --p-blue-100: #dbeafe;
+  --p-blue-200: #bfdbfe;
+  --p-blue-300: #93c5fd;
+  --p-blue-400: #60a5fa;
+  --p-blue-500: #3b82f6;
+  --p-blue-600: #2563eb;
+  --p-blue-700: #1d4ed8;
+  --p-blue-800: #1e40af;
+  --p-blue-900: #1e3a8a;
+  --p-blue-950: #172554;
+
+  /* Violet — accent rieng cua System Admin Portal */
+  --p-violet-400: #a78bfa;
+  --p-violet-500: #8b5cf6;
+  --p-violet-600: #7c3aed;
+  --p-violet-700: #6d28d9;
+  --p-violet-900: #4c1d95;
+
+  /* Gray — chu va vien */
+  --p-gray-50: #f8fafc;
+  --p-gray-100: #f1f5f9;
+  --p-gray-200: #e2e8f0;
+  --p-gray-300: #cbd5e1;
+  --p-gray-400: #94a3b8;
+  --p-gray-500: #64748b;
+  --p-gray-600: #475569;
+  --p-gray-700: #334155;
+  --p-gray-800: #1e293b;
+  --p-gray-850: #172033;
+  --p-gray-900: #0f172a;
+  --p-gray-950: #020617;
+
+  /* Trang thai */
+  --p-emerald-500: #10b981;
+  --p-emerald-600: #059669;
+  --p-amber-500: #f59e0b;
+  --p-amber-600: #d97706;
+  --p-red-500: #ef4444;
+  --p-red-600: #dc2626;
+  --p-sky-500: #0ea5e9;
+  --p-cyan-400: #22d3ee;
+  --p-cyan-500: #06b6d4;
+  --p-cyan-600: #0891b2;
 }
 
+/* ========================================================================
+ * TANG 2 — SEMANTIC TOKENS (Light Mode)
+ *
+ * Quy tac Light Mode (khungthietkeuiux.md §1.2):
+ * - Nen chinh KHONG dung trang tinh #FFFFFF. Dung trang nga/alabaster.
+ * - The (card) tren nen do moi dung trang tinh de tao do noi.
+ * - Chu chinh dung xam den dam, KHONG dung den tuyet doi.
+ * ======================================================================== */
+:root {
+  /* Be mat */
+  --bg-canvas: var(--p-gray-50); /* nen man hinh chinh */
+  --bg-surface: #ffffff; /* the, panel, dropdown */
+  --bg-subtle: var(--p-gray-100); /* o trong the, hang header bang */
+  --bg-inset: var(--p-gray-50); /* o nhoi hon, vung code */
+  --bg-overlay: rgb(15 23 42 / 0.44); /* backdrop modal/sheet */
+  --bg-hover: rgb(15 23 42 / 0.04);
+  --bg-active: rgb(30 64 175 / 0.08);
+
+  /* Vien */
+  --border-subtle: var(--p-gray-200); /* hairline chinh */
+  --border-strong: var(--p-gray-300); /* vien lan, input focus */
+  --border-inverse: rgb(255 255 255 / 0.12);
+
+  /* Chu */
+  --text-primary: var(--p-gray-900); /* deep charcoal, khong phai #000 */
+  --text-secondary: var(--p-gray-600);
+  --text-muted: var(--p-gray-500);
+  --text-disabled: var(--p-gray-400);
+  --text-inverse: #ffffff;
+  --text-link: var(--p-blue-700);
+
+  /* Accent — Cobalt cho CRM Portal */
+  --accent: var(--p-blue-800);
+  --accent-hover: var(--p-blue-900);
+  --accent-soft: var(--p-blue-50);
+  --accent-soft-border: var(--p-blue-200);
+  --accent-text: var(--p-blue-700);
+  --accent-contrast: #ffffff;
+
+  /* Trang thai — luon kem text, khong bao gio chi mau (WCAG AA) */
+  --success: var(--p-emerald-600);
+  --success-soft: #ecfdf5;
+  --success-border: #a7f3d0;
+  --warning: var(--p-amber-600);
+  --warning-soft: #fffbeb;
+  --warning-border: #fde68a;
+  --danger: var(--p-red-600);
+  --danger-soft: #fef2f2;
+  --danger-border: #fecaca;
+  --info: var(--p-sky-500);
+  --info-soft: #f0f9ff;
+  --info-border: #bae6fd;
+  --neutral: var(--p-gray-500);
+  --neutral-soft: var(--p-gray-100);
+  --neutral-border: var(--p-gray-200);
+  --diff-added: var(--p-cyan-600);
+  --diff-removed: var(--p-red-600);
+
+  /* Alias cho nguoi dung cu — giu tuong thich voi lop entities dang
+     tro toi `var(--status-*)`. Cung gia tri voi token trang thai o tren,
+     nen doi theme van hoat dong. */
+  --status-success: var(--success);
+  --status-warning: var(--warning);
+  --status-danger: var(--danger);
+  --status-info: var(--info);
+  --status-neutral: var(--neutral);
+
+  /* Do sau — Light dung shadow (chi 2 layer, khong choi qua) */
+  --elevation-1: 0 0 0 1px var(--border-subtle);
+  --elevation-2: 0 1px 2px rgb(15 23 42 / 0.04), 0 0 0 1px var(--border-subtle);
+  --elevation-3: var(--shadow-layer-2);
+  --elevation-4: var(--shadow-layer-3);
+}
+
+/* ========================================================================
+ * TANG 2 — SEMANTIC TOKENS (Dark Mode / Obsidian)
+ *
+ * Quy tac Dark Mode (khungthietkeuiux.md §1.2):
+ * - KHONG dung drop shadow. Phan cap do sau bang DO SANG BE MAT.
+ * - Nen dung xam carbon/den xanh sau de tranh "black smearing" tren OLED.
+ * - Vien sieu manh 1px, do trong suot 8-12%.
+ * ======================================================================== */
 .dark {
-  --surface-bg: #0b1120;
-  --surface-card: #111827;
-  --primary: #3b82f6;
-  --primary-hover: #2563eb;
-  --accent-gold: #f59e0b;
-  --accent-danger: #ef4444;
-  --border: #1f2937;
-  --text-primary: #f1f5f9;
-  --text-muted: #94a3b8;
-  --status-success: #10b981;
-  --status-warning: #f59e0b;
-  --status-danger: #ef4444;
-  --status-info: #0ea5e9;
-  --status-neutral: #64748b;
+  --bg-canvas: #0b0f17; /* carbon, khong phai den tuyet doi */
+  --bg-surface: #131926; /* the — sang hon nen 1 bac */
+  --bg-subtle: #1a2130;
+  --bg-inset: #0e131d;
+  --bg-overlay: rgb(2 6 23 / 0.7);
+  --bg-hover: rgb(255 255 255 / 0.05);
+  --bg-active: rgb(96 165 250 / 0.12);
+
+  --border-subtle: rgb(255 255 255 / 0.09);
+  --border-strong: rgb(255 255 255 / 0.16);
+  --border-inverse: rgb(255 255 255 / 0.16);
+
+  --text-primary: #e8ecf3;
+  --text-secondary: #b3bccb;
+  --text-muted: #8b95a6;
+  --text-disabled: #5b6474;
+  --text-inverse: #0b0f17;
+  --text-link: #93c5fd;
+
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: rgb(96 165 250 / 0.14);
+  --accent-soft-border: rgb(96 165 250 / 0.28);
+  --accent-text: #93c5fd;
+  --accent-contrast: #0b0f17;
+
+  --success: #34d399;
+  --success-soft: rgb(52 211 153 / 0.12);
+  --success-border: rgb(52 211 153 / 0.26);
+  --warning: #fbbf24;
+  --warning-soft: rgb(251 191 36 / 0.12);
+  --warning-border: rgb(251 191 36 / 0.26);
+  --danger: #f87171;
+  --danger-soft: rgb(248 113 113 / 0.12);
+  --danger-border: rgb(248 113 113 / 0.26);
+  --info: #38bdf8;
+  --info-soft: rgb(56 189 248 / 0.12);
+  --info-border: rgb(56 189 248 / 0.26);
+  --neutral: #94a3b8;
+  --neutral-soft: rgb(148 163 184 / 0.12);
+  --neutral-border: rgb(148 163 184 / 0.24);
+  --diff-added: #22d3ee;
+  --diff-removed: #f87171;
+
+  /* Do sau = do sang be mat, KHONG dung shadow */
+  --elevation-1: 0 0 0 1px var(--border-subtle);
+  --elevation-2: 0 0 0 1px var(--border-subtle), 0 1px 0 rgb(255 255 255 / 0.03);
+  --elevation-3: 0 0 0 1px var(--border-strong);
+  --elevation-4: 0 0 0 1px var(--border-strong);
 }
 
-/*
- * Bang mau System Admin Portal: dark-first, accent Violet. Chi ap dung trong
- * bundle `admin`, khong dung chung voi CRM Portal.
- */
+/* ========================================================================
+ * TANG 2 — SEMANTIC TOKENS (System Admin Portal: dark-first, Violet)
+ *
+ * Portal Admin dung accent Violet rieng, KHONG dung chung `primary` voi CRM
+ * Portal (docs/07 §2.1). Cac token o tren khong doi, chi accent doi.
+ * ======================================================================== */
 .admin-portal {
-  --surface-bg: #090d16;
-  --surface-card: #111625;
-  --primary: #7c3aed;
-  --primary-hover: #8b5cf6;
-  --accent-gold: #f59e0b;
-  --accent-danger: #dc2626;
-  --border: #1e2436;
-  --text-primary: #e2e8f0;
-  --text-muted: #94a3b8;
-  --status-success: #10b981;
-  --status-warning: #f59e0b;
-  --status-danger: #ef4444;
-  --status-info: #0ea5e9;
-  --status-neutral: #64748b;
-  --diff-added: #06b6d4;
+  --bg-canvas: #070a11;
+  --bg-surface: #0f1420;
+  --bg-subtle: #161c2b;
+  --bg-inset: #0a0e17;
+
+  --border-subtle: rgb(255 255 255 / 0.08);
+  --border-strong: rgb(255 255 255 / 0.15);
+  --text-primary: #e6e9f0;
+  --text-secondary: #aeb6c6;
+  --text-muted: #838d9e;
+  --text-disabled: #59616f;
+  --text-inverse: #070a11;
+  --text-link: var(--p-violet-400);
+
+  --accent: var(--p-violet-500);
+  --accent-hover: var(--p-violet-400);
+  --accent-soft: rgb(139 92 246 / 0.15);
+  --accent-soft-border: rgb(139 92 246 / 0.3);
+  --accent-text: var(--p-violet-400);
+  --accent-contrast: #ffffff;
+
+  --diff-added: var(--p-cyan-400);
 }
 
-/*
- * Utility cho so lieu tai chinh. Bat buoc tabular-nums cho SĐT, mã nhân viên,
- * so tien, lot, dem nguoc SLA, cooldown kho so (docs/07 §2.2).
- */
+/* ========================================================================
+ * TANG 3 — COMPONENT TOKENS
+ * ======================================================================== */
+:root {
+  --button-height-sm: 1.75rem;
+  --button-height-md: 2.25rem;
+  --button-height-lg: 2.75rem;
+
+  --input-height-sm: 1.75rem;
+  --input-height-md: 2.25rem;
+  --input-height-lg: 2.75rem;
+
+  --table-row-height: 2.875rem; /* 46px — comfortable */
+  --table-row-height-compact: 2.25rem; /* 36px — compact */
+
+  --sidebar-width: 15rem; /* 240px */
+  --sidebar-width-collapsed: 4rem; /* 64px */
+  --topbar-height: 3.5rem; /* 56px */
+  --content-max-width: 90rem; /* 1440px */
+}
+
+/* ========================================================================
+ * UTILITY
+ * ======================================================================== */
+
+/** So lieu tai chinh: buoc tabular-nums cho SĐT, ma NV, so tien, dem nguoc. */
 @utility numeric {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
 
-/* Bang data: hairline 1px, khong drop shadow (docs/07 §2.3). */
-@utility surface-card {
-  background-color: var(--surface-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
+/** Be mat nen man hinh. */
+@utility bg-canvas {
+  background-color: var(--bg-canvas);
 }
 
-@utility text-muted {
-  color: var(--text-muted);
+/** Be mat the / panel. */
+@utility bg-surface {
+  background-color: var(--bg-surface);
 }
 
+/** Be mat nho hon (o trong the, hang header). */
+@utility bg-subtle {
+  background-color: var(--bg-subtle);
+}
+
+/** Chu chinh. */
 @utility text-primary {
   color: var(--text-primary);
 }
 
-@utility bg-surface {
-  background-color: var(--surface-bg);
+/** Chu phu. */
+@utility text-muted {
+  color: var(--text-muted);
 }
 
+/** Chu thu hai. */
+@utility text-secondary {
+  color: var(--text-secondary);
+}
+
+/** Vien hairline. */
 @utility border-hairline {
-  border-color: var(--border);
+  border-color: var(--border-subtle);
+}
+
+/** Vien manh. */
+@utility border-strong {
+  border-color: var(--border-strong);
+}
+
+/** Lam mo an toan bo giao dien. */
+@utility scrim {
+  background-color: var(--bg-overlay);
+}
+
+/**
+ * Skeleton shimmer — thay the vong xoay tai (khungthietkeuiux.md Phan 5.1).
+ * Hinh dang giong he bố cuc se hien.
+ */
+@utility skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg-subtle);
+  border-radius: var(--radius-control);
+}
+
+@utility skeleton-line {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg-subtle);
+  border-radius: 9999px;
+}
+
+/**
+ * Focus ring — luon hien, khong bao gio `outline: none` khong thay the
+ * (WCAG 2.1 AA, docs/07 §8.1).
+ */
+@utility focus-ring {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ========================================================================
+ * MOTION — spring physics (khungthietkeuiux.md Phan 5.4)
+ * ======================================================================== */
+@keyframes apex-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes apex-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes apex-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes apex-shimmer {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes apex-slide-right {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@utility animate-fade-in {
+  animation: apex-fade-in var(--duration-base) var(--ease-spring);
+}
+
+@utility animate-scale-in {
+  animation: apex-scale-in var(--duration-base) var(--ease-spring);
+}
+
+@utility animate-sheet-up {
+  animation: apex-sheet-up var(--duration-slow) var(--ease-spring);
+}
+
+@utility animate-slide-right {
+  animation: apex-slide-right var(--duration-base) var(--ease-spring);
+}
+
+/* Skeleton shimmer: vong sang quet qua. */
+.skeleton,
+.skeleton-line {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 0.45) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: apex-shimmer 1.6s linear infinite;
+}
+
+.dark .skeleton,
+.dark .skeleton-line,
+.admin-portal .skeleton,
+.admin-portal .skeleton-line {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 0.06) 50%,
+    transparent 100%
+  );
+}
+
+/* ========================================================================
+ * ACCESSIBILITY — WCAG 2.1 AA (docs/07 §8.1)
+ * ======================================================================== */
+
+/* Chuyen dong bi giam: tat toan bo animation. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Focus bang ban phim: phai nhin thay duoc. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+
+/* An thanh cuon thanh, giu layout. */
+@utility scrollbar-slim {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.scrollbar-slim::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scrollbar-slim::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollbar-slim::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 9999px;
 }

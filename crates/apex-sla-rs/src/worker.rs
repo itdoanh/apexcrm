@@ -285,7 +285,7 @@ async fn counter_step_hien_tai(leads: &PgPool, lead: &LeadSla) -> Result<Option<
         r#"
         SELECT CASE WHEN s.is_counter_status THEN l.no_answer_count ELSE NULL END
         FROM leads l
-        JOIN statuses s ON s.status_code = l.status
+        JOIN statuses s ON s.tree_id = l.tree_id AND s.status_code = l.status
         WHERE l.id = $1::uuid
         "#,
     )
@@ -469,7 +469,13 @@ pub async fn hen_cho_lead(
     khoa: &str,
     nguon: &NguonHen,
 ) -> Result<usize, Error> {
-    let luat_list = doc_luat_theo_trang_thai(leads, &nguon.status_code, nguon.counter_step).await?;
+    let luat_list = doc_luat_theo_trang_thai(
+        leads,
+        nguon.tree_id,
+        &nguon.status_code,
+        nguon.counter_step,
+    )
+    .await?;
 
     let mut so_hen = 0_usize;
     for luat in luat_list {
@@ -493,8 +499,13 @@ pub async fn hen_cho_lead(
 }
 
 /// Đọc các luật SLA đang có hiệu lực cho một mã trạng thái và bậc đếm.
+///
+/// `tree_id` khoá theo cây tổ chức: mỗi cây có bộ luật SLA riêng (migration
+/// 0015 của service Lead), nên cùng một mã trạng thái ở hai cây khác nhau có thể
+/// dẫn tới hành động khác nhau.
 pub async fn doc_luat_theo_trang_thai(
     leads: &PgPool,
+    tree_id: i64,
     status_code: &str,
     counter_step: Option<i32>,
 ) -> Result<Vec<LuatSla>, Error> {
@@ -504,11 +515,12 @@ pub async fn doc_luat_theo_trang_thai(
                timezone, action_type, return_pool_scope, hidden_score_delta, priority,
                is_active
         FROM status_sla_rules
-        WHERE status_code = $1 AND is_active = TRUE
-              AND (counter_step IS NULL OR counter_step = $2)
+        WHERE tree_id = $1 AND status_code = $2 AND is_active = TRUE
+              AND (counter_step IS NULL OR counter_step = $3)
         ORDER BY priority, id
         "#,
     )
+    .bind(tree_id)
     .bind(status_code)
     .bind(counter_step)
     .fetch_all(leads)

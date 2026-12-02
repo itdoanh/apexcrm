@@ -82,7 +82,8 @@ const leadColumns = `id::text, tree_id, phone_encrypted, phone_hash, phone_maske
 	COALESCE(owner_user_id::text, ''), COALESCE(owner_org_node_id, 0), COALESCE(owner_org_path::text, ''),
 	created_by_user_id::text, version, created_at, updated_at,
 	is_in_pool, COALESCE(pool_org_path::text, ''), pool_priority_rank, entered_pool_at,
-	is_converted_customer, COALESCE(customer_id::text, '')`
+	is_converted_customer, COALESCE(customer_id::text, ''),
+	is_orphan_hold, COALESCE(orphan_hold_user_id::text, ''), orphan_hold_at`
 
 // scanLead đọc một dòng theo leadColumns.
 func scanLead(row pgx.Row) (domain.Lead, error) {
@@ -93,7 +94,8 @@ func scanLead(row pgx.Row) (domain.Lead, error) {
 		&l.LastCounterAt, &l.OwnerUserID, &l.OwnerOrgNodeID, &l.OwnerOrgPath,
 		&l.CreatedByUserID, &l.Version, &l.CreatedAt, &l.UpdatedAt,
 		&l.IsInPool, &l.PoolOrgPath, &l.PoolPriorityRank, &l.EnteredPoolAt,
-		&l.IsConvertedCustomer, &l.CustomerID)
+		&l.IsConvertedCustomer, &l.CustomerID,
+		&l.IsOrphanHold, &l.OrphanHoldUserID, &l.OrphanHoldAt)
 	if err != nil {
 		return domain.Lead{}, err
 	}
@@ -187,6 +189,12 @@ func (t *txStore) ListLeads(ctx context.Context, q service.LeadQuery) ([]domain.
 // `entered_pool_at`) cũng được ghi lại vì thao tác trả lead về kho đi qua cùng
 // hàm này. Ràng buộc `chk_leads_pool_path` của migration 0004 bắt buộc lead nằm
 // kho thì phải có `pool_org_path`, và lead không nằm kho thì phải không có.
+//
+// Ba cột trạng thái treo (`is_orphan_hold`, `orphan_hold_user_id`,
+// `orphan_hold_at`) cũng được ghi lại vì thao tác đánh dấu treo và bàn giao
+// data treo đi qua cùng hàm này. Ràng buộc `chk_leads_orphan_hold` của
+// migration 0013 bắt buộc lead treo thì phải biết nhân sự nghỉ việc và thời
+// điểm treo, còn lead không treo thì không được có hai trường đó.
 func (t *txStore) UpdateLead(ctx context.Context, l domain.Lead, expectedVersion int) error {
 	info, err := json.Marshal(l.Info)
 	if err != nil {
@@ -203,13 +211,17 @@ func (t *txStore) UpdateLead(ctx context.Context, l domain.Lead, expectedVersion
 		     pool_org_path = NULLIF($17, '')::text::ltree,
 		     pool_priority_rank = $18,
 		     entered_pool_at = $19,
-		     version = $13, updated_at = $14
+		     version = $13, updated_at = $14,
+		     is_orphan_hold = $20,
+		     orphan_hold_user_id = NULLIF($21, '')::uuid,
+		     orphan_hold_at = $22
 		 WHERE id = $1::uuid AND tree_id = $2 AND version = $15`,
 		l.ID, l.TreeID, l.AliasName, l.SourceCode, l.Status, string(info),
 		l.StatusVersion, l.NoAnswerCount, l.LastCounterAt,
 		l.OwnerUserID, l.OwnerOrgNodeID, l.OwnerOrgPath,
 		l.Version, l.UpdatedAt, expectedVersion,
 		l.IsInPool, l.PoolOrgPath, l.PoolPriorityRank, l.EnteredPoolAt,
+		l.IsOrphanHold, l.OrphanHoldUserID, l.OrphanHoldAt,
 	)
 	if err != nil {
 		return mapErr("cập nhật lead", err)

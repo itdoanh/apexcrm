@@ -377,6 +377,17 @@ Workflow:
 └─────────────────────────────────────┘
 ```
 
+**Ghi chú triển khai (phiên 39, 2026-12-02):**
+
+| Mục | Thực tế | Mã nguồn |
+|---|---|---|
+| API danh sách hộp thư | `GET /api/v1/holds` (không phải `/distribution/queue`) | `services/leads/internal/transport/httpapi/hold.go` |
+| API giao data | `POST /api/v1/holds/assign` | `services/leads/internal/transport/httpapi/hold.go` |
+| Màn hình | `/crm/distribution/queue` (cổng CRM) | `web/src/pages/crm/HoldQueuePage.tsx` |
+| Người nhận thông báo | **quản lý của nút giữ hộp thư**, không phải người tạo lead | `crates/apex-routing-rs/src/phan_bo.rs` |
+
+Dòng chảy nhiều tầng (mỗi cấp quyết định độc lập) mô tả ở `docs/03-data-distribution-engine.md` §2.3.3.
+
 ---
 
 ## 4. CƠCHẾ PASSTHROUGH (Xuyên Tầng)

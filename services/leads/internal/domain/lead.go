@@ -69,9 +69,20 @@ type Lead struct {
 	IsConvertedCustomer bool
 	// CustomerID là khách hàng sau khi chuyển đổi. Rỗng khi lead chưa chuyển đổi.
 	CustomerID string
-	Version    int
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// IsOrphanHold cho biết lead đang ở trạng thái treo ORPHAN_HOLD: chủ sở hữu
+	// cũ đã nghỉ việc, và cấp trên chưa bàn giao data cho ai.
+	//
+	// Lead treo vẫn giữ nguyên `OwnerUserID` (nhân sự nghỉ việc) để không mất
+	// dấu vết lịch sử. Lead treo KHÔNG nằm kho số, nên `IsInPool` vẫn FALSE.
+	IsOrphanHold bool
+	// OrphanHoldUserID là nhân sự đã nghỉ việc đang giữ data treo.
+	// Rỗng khi lead không ở trạng thái treo.
+	OrphanHoldUserID string
+	// OrphanHoldAt là thời điểm lead được đánh dấu treo. Nil khi lead không treo.
+	OrphanHoldAt *time.Time
+	Version      int
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // Activity là một dòng lịch sử thao tác trên lead. Detail không được chứa SĐT thô.

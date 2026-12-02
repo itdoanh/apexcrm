@@ -23,6 +23,11 @@ target/
 .turbo/
 *.tsbuildinfo
 
+# Binary Linux build sẵn cho đóng gói Docker (`scripts/build-image.ps1`).
+# Đây là sản phẩm build, không phải mã nguồn — tuyệt đối không commit.
+infra/docker/*/bin/
+services/*/bin/
+
 # Dữ liệu cục bộ
 *.log
 tmp/
@@ -32,6 +37,11 @@ minio-data/
 clickhouse-data/
 kafka-data/
 valkey-data/
+
+# Token phiên đăng nhập và công cụ tải về giữa phiên làm việc.
+# `.run/` chứa access token của tài khoản demo — tuyệt đối không commit.
+.run/
+.tools/
 
 # Trình soạn thảo và hệ điều hành
 .idea/

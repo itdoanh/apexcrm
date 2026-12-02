@@ -19,6 +19,9 @@ service PoolService {
 
   // ReturnPoolLead trả một lead đã nhận về kho số.
   rpc ReturnPoolLead(ReturnPoolLeadRequest) returns (ReturnPoolLeadResponse);
+
+  // GetPoolQuota đọc trạng thái hạn mức nhận số hiện tại của người gọi.
+  rpc GetPoolQuota(GetPoolQuotaRequest) returns (GetPoolQuotaResponse);
 }
 
 // ConTroKho là con trỏ phân trang keyset của danh sách kho số.
@@ -105,4 +108,25 @@ message ReturnPoolLeadResponse {
   bool thanh_cong = 1;
   // Lý do không thành công, rỗng khi thành công.
   string ly_do = 2;
+}
+
+// GetPoolQuotaRequest yêu cầu trạng thái hạn mức của người gọi.
+message GetPoolQuotaRequest {}
+
+// GetPoolQuotaResponse báo trạng thái hạn mức nhận số của người gọi.
+//
+// Bộ đếm lượt nhận nằm trong Valkey, nên chỉ động cơ kho số mới đọc được.
+// Số lượt đã dùng và hạn mức đều lấy từ chính sách mà Admin cấu hình, không
+// hard-code trong hợp đồng.
+message GetPoolQuotaResponse {
+  // Số lượt đã nhận trong lần tích lũy hiện tại.
+  int32 used = 1;
+  // Số lượt tối đa được nhận trong một lần tích lũy.
+  int32 limit = 2;
+  // Thời gian khoá còn lại khi đã chạm hạn mức, tính bằng giây. 0 khi chưa chạm.
+  int32 cooldown_remaining_seconds = 3;
+  // Trần số lead đang chăm sóc. -1 khi không giới hạn.
+  int32 max_active_leads_cap = 4;
+  // Số lead đang chăm sóc hiện tại.
+  int32 active_leads = 5;
 }

@@ -60,6 +60,12 @@ func mapErr(op string, err error) error {
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolation {
+		// Giữ tên ràng buộc trong thông báo lỗi để khi xảy ra xung đột thật,
+		// người vận hành biết chính xác cột nào bị trùng thay vì phải tự tra
+		// lại lược đồ.
+		if pgErr.ConstraintName != "" {
+			return fmt.Errorf("%s: xung đột ràng buộc %s: %w", op, pgErr.ConstraintName, domain.ErrConflict)
+		}
 		return fmt.Errorf("%s: %w", op, domain.ErrConflict)
 	}
 	return fmt.Errorf("%s: %w", op, err)
@@ -81,6 +87,25 @@ func (t *txStore) GetTree(ctx context.Context, id int64) (domain.Tree, error) {
 		`SELECT id, code, name, is_bootstrap_mode FROM org_trees WHERE id = $1`, id,
 	).Scan(&tr.ID, &tr.Code, &tr.Name, &tr.IsBootstrapMode)
 	return tr, mapErr("đọc cây", err)
+}
+
+// GetTreeByCode đọc cây theo mã cây. Không có thì trả ErrNotFound.
+func (t *txStore) GetTreeByCode(ctx context.Context, code string) (domain.Tree, error) {
+	var tr domain.Tree
+	err := t.tx.QueryRow(ctx,
+		`SELECT id, code, name, is_bootstrap_mode FROM org_trees WHERE code = $1`, code,
+	).Scan(&tr.ID, &tr.Code, &tr.Name, &tr.IsBootstrapMode)
+	return tr, mapErr("đọc cây theo mã", err)
+}
+
+// GetNodeByPath đọc nút tổ chức theo đường dẫn ltree trong một cây.
+func (t *txStore) GetNodeByPath(ctx context.Context, treeID int64, path string) (domain.Node, error) {
+	var n domain.Node
+	err := t.tx.QueryRow(ctx,
+		`SELECT id, tree_id, org_path::text, node_name, department_function
+		 FROM org_nodes WHERE tree_id = $1 AND org_path = $2::text::ltree`, treeID, path,
+	).Scan(&n.ID, &n.TreeID, &n.OrgPath, &n.NodeName, &n.DepartmentFunction)
+	return n, mapErr("đọc nút tổ chức theo đường dẫn", err)
 }
 
 func (t *txStore) SetTreeBootstrap(ctx context.Context, id int64, on bool) error {
@@ -118,12 +143,22 @@ func (t *txStore) NodeExistsByPath(ctx context.Context, treeID int64, path strin
 
 func (t *txStore) InsertUser(ctx context.Context, u domain.User) (string, error) {
 	var id string
+	// Hồ sơ tạo thủ công chưa có `google_sub`: để NULL thay vì chuỗi rỗng.
+	//
+	// Cột này có ràng buộc UNIQUE. Nếu ghi chuỗi rỗng thì chỉ một hồ sơ mới
+	// được tạo, các hồ sơ sau sẽ đụng ràng buộc. NULL thì PostgreSQL cho
+	// phép nhiều hồ sơ cùng NULL, và lần đăng nhập Google đầu tiên sẽ gắn
+	// `google_sub` vào hồ sơ (`yeucau.md` §2.1 Cách 2).
+	var googleSub *string
+	if u.GoogleSub != "" {
+		googleSub = &u.GoogleSub
+	}
 	err := t.tx.QueryRow(ctx,
 		`INSERT INTO users (email, google_sub, full_name, tree_id, org_node_id, org_path,
 		                    level, level_code, department_function, status, is_active)
 		 VALUES ($1, $2, $3, $4, $5, $6::text::ltree, $7, $8, $9, $10, $11)
 		 RETURNING id::text`,
-		u.Email, u.GoogleSub, u.FullName, u.TreeID, u.OrgNodeID, u.OrgPath,
+		u.Email, googleSub, u.FullName, u.TreeID, u.OrgNodeID, u.OrgPath,
 		u.Level, u.LevelCode, u.DepartmentFunction, string(u.Status), u.Status == domain.StatusActive,
 	).Scan(&id)
 	return id, mapErr("thêm người dùng", err)
@@ -132,7 +167,8 @@ func (t *txStore) InsertUser(ctx context.Context, u domain.User) (string, error)
 const userColumns = `id::text, email, COALESCE(google_sub, ''), COALESCE(full_name, ''),
 	COALESCE(employee_code, ''), COALESCE(tree_id, 0), COALESCE(org_node_id, 0),
 	COALESCE(org_path::text, ''), COALESCE(level, 0), COALESCE(level_code, ''),
-	COALESCE(department_function, ''), status, activated_at, deactivated_at, reactivated_at`
+	COALESCE(department_function, ''), status, activated_at, deactivated_at, reactivated_at,
+	token_version, COALESCE(password_hash, ''), password_set_at, google_sub IS NOT NULL`
 
 func (t *txStore) GetUser(ctx context.Context, id string, lock bool) (domain.User, error) {
 	query := `SELECT ` + userColumns + ` FROM users WHERE id = $1::uuid`
@@ -146,15 +182,40 @@ func (t *txStore) GetUserByGoogleSub(ctx context.Context, sub string) (domain.Us
 	return t.queryUser(ctx, `SELECT `+userColumns+` FROM users WHERE google_sub = $1`, sub)
 }
 
+// GetUserByEmail đọc hồ sơ theo email. Không có thì trả ErrNotFound.
+func (t *txStore) GetUserByEmail(ctx context.Context, email string) (domain.User, error) {
+	return t.queryUser(ctx, `SELECT `+userColumns+` FROM users WHERE email = $1`, email)
+}
+
+// BindGoogleSub gắn Google ID vào hồ sơ đã tạo trước.
+//
+// Chỉ gắn được khi hồ sơ chưa có Google ID. Điều kiện nằm trong câu lệnh
+// SQL để tránh tranh chấp khi hai phiên đăng nhập cùng lúc.
+func (t *txStore) BindGoogleSub(ctx context.Context, id, sub string) error {
+	tag, err := t.tx.Exec(ctx,
+		`UPDATE users SET google_sub = $2, updated_at = NOW()
+		 WHERE id = $1::uuid AND google_sub IS NULL`, id, sub,
+	)
+	if err != nil {
+		return mapErr("gắn Google ID vào hồ sơ", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("gắn Google ID vào hồ sơ: %w", domain.ErrConflict)
+	}
+	return nil
+}
+
 // queryUser đọc một người dùng theo tham số duy nhất (id hoặc google_sub).
 func (t *txStore) queryUser(ctx context.Context, query, arg string) (domain.User, error) {
 	var u domain.User
 	var status string
 	var activated, deactivated, reactivated *time.Time
+	var passwordSetAt *time.Time
 	err := t.tx.QueryRow(ctx, query, arg).Scan(
 		&u.ID, &u.Email, &u.GoogleSub, &u.FullName, &u.EmployeeCode,
 		&u.TreeID, &u.OrgNodeID, &u.OrgPath, &u.Level, &u.LevelCode,
 		&u.DepartmentFunction, &status, &activated, &deactivated, &reactivated,
+		&u.TokenVersion, &u.PasswordHash, &passwordSetAt, &u.GoogleBound,
 	)
 	if err != nil {
 		return u, mapErr("đọc người dùng", err)
@@ -169,9 +230,18 @@ func (t *txStore) queryUser(ctx context.Context, query, arg string) (domain.User
 	if reactivated != nil {
 		u.ReactivatedAt = *reactivated
 	}
+	if passwordSetAt != nil {
+		u.PasswordSetAt = *passwordSetAt
+	}
 	return u, nil
 }
 
+// SaveUser lưu hồ sơ: vị trí, cấp bậc, bộ phận, trạng thái và mốc thời gian.
+//
+// Hàm này **không** ghi `token_version`. Số thứ tự phiên chỉ được đổi bởi
+// `BumpTokenVersion`, dùng phép tăng nguyên tử trên chính cột đó. Nếu
+// `SaveUser` ghi đè giá trị đọc từ DB thì có thể ghi đè mất kết quả của một
+// lần tăng đã diễn ra trong cùng transaction.
 func (t *txStore) SaveUser(ctx context.Context, u domain.User) error {
 	var employeeCode *string
 	if u.EmployeeCode != "" {
@@ -196,7 +266,8 @@ func (t *txStore) SaveUser(ctx context.Context, u domain.User) error {
 		 SET level = $2, level_code = $3, department_function = $4, status = $5,
 		     is_active = $6, employee_code = $7, activated_at = $8,
 		     deactivated_at = $9, reactivated_at = $10,
-		     org_node_id = $11, org_path = $12::text::ltree, updated_at = NOW()
+		     org_node_id = $11, org_path = $12::text::ltree,
+		     updated_at = NOW()
 		 WHERE id = $1::uuid`,
 		u.ID, u.Level, u.LevelCode, u.DepartmentFunction, string(u.Status),
 		u.Status == domain.StatusActive, employeeCode, activatedAt,
@@ -205,12 +276,83 @@ func (t *txStore) SaveUser(ctx context.Context, u domain.User) error {
 	return mapErr("lưu người dùng", err)
 }
 
+// BumpTokenVersion tăng số thứ tự phiên của người dùng thêm 1 và trả giá trị mới.
+//
+// Việc tăng nằm trong cùng transaction với thay đổi trạng thái hồ sơ, nên
+// không có trường hợp hồ sơ đã đổi trạng thái mà `token_version` chưa tăng.
+// Hàm này khác `SaveUser`: nó dùng `UPDATE ... SET token_version = token_version + 1`
+// nên không phụ thuộc vào giá trị đã đọc, tránh ghi đè nhầm khi hai luồng cập
+// nhật cùng lúc.
+func (t *txStore) BumpTokenVersion(ctx context.Context, id string) (int64, error) {
+	var version int64
+	err := t.tx.QueryRow(ctx,
+		`UPDATE users SET token_version = token_version + 1, updated_at = NOW()
+		 WHERE id = $1::uuid
+		 RETURNING token_version`, id,
+	).Scan(&version)
+	return version, mapErr("tăng số thứ tự phiên", err)
+}
+
 func (t *txStore) NextEmployeeCode(ctx context.Context) (string, error) {
 	var code string
 	err := t.tx.QueryRow(ctx,
 		`SELECT 'APX-' || LPAD(nextval('employee_code_seq')::text, 6, '0')`,
 	).Scan(&code)
 	return code, mapErr("lấy mã nhân viên", err)
+}
+
+// ListRevokedUsers trả danh sách người dùng đã từng bị thu hồi phiên.
+//
+// Chỉ trả những người có `token_version > 0`, tức là đã rời khỏi ACTIVE ít nhất
+// một lần. Dùng để đồng bộ lại bản sao trên Valkey lúc khởi động và để đối
+// soát danh sách nhân sự đã nghỉ việc.
+func (t *txStore) ListRevokedUsers(ctx context.Context, limit int) ([]domain.User, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := t.tx.Query(ctx,
+		`SELECT `+userColumns+` FROM users
+		 WHERE token_version > 0
+		 ORDER BY token_version DESC, id
+		 LIMIT $1`, limit,
+	)
+	if err != nil {
+		return nil, mapErr("đọc danh sách phiên đã thu hồi", err)
+	}
+	defer rows.Close()
+
+	var result []domain.User
+	for rows.Next() {
+		var u domain.User
+		var status string
+		var activated, deactivated, reactivated, passwordSetAt *time.Time
+		if err := rows.Scan(
+			&u.ID, &u.Email, &u.GoogleSub, &u.FullName, &u.EmployeeCode,
+			&u.TreeID, &u.OrgNodeID, &u.OrgPath, &u.Level, &u.LevelCode,
+			&u.DepartmentFunction, &status, &activated, &deactivated, &reactivated,
+			&u.TokenVersion, &u.PasswordHash, &passwordSetAt, &u.GoogleBound,
+		); err != nil {
+			return nil, mapErr("quét dòng danh sách phiên đã thu hồi", err)
+		}
+		u.Status = domain.Status(status)
+		if activated != nil {
+			u.ActivatedAt = *activated
+		}
+		if deactivated != nil {
+			u.DeactivatedAt = *deactivated
+		}
+		if reactivated != nil {
+			u.ReactivatedAt = *reactivated
+		}
+		if passwordSetAt != nil {
+			u.PasswordSetAt = *passwordSetAt
+		}
+		result = append(result, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr("duyệt danh sách phiên đã thu hồi", err)
+	}
+	return result, nil
 }
 
 func (t *txStore) InsertInvite(ctx context.Context, link domain.InviteLink, createdBy string, createdLevel int) error {

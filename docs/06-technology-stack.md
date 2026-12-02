@@ -686,7 +686,7 @@ Nếu tồn tại 2 implementation → 2 nguồn sự thật → Bug tài chính
 
 ### 2.6 Kiến trúc Mobile (Phase 3) - Shared Rust Core
 
-> Chi tiết đầy đủ trong `yeucau.md` §6.2. Tóm tắt phần cần chốt cho Phase 3:
+> Chi tiết đầy đủ trong yêu cầu nghiệp vụ §6.2. Tóm tắt phần cần chốt cho Phase 3:
 
 ```text
 +-------------------------------------------------------------------+
@@ -712,7 +712,7 @@ Nếu tồn tại 2 implementation → 2 nguồn sự thật → Bug tài chính
 
 | Yêu cầu | Ghi chú |
 |---|---|
-| `REMOTE_WIPE` khi user → `INACTIVE` | Xóa sạch cache khách hàng trên máy trong < 1s (khớp NFR `yeucau.md` §11.2) |
+| `REMOTE_WIPE` khi user → `INACTIVE` | Xóa sạch cache khách hàng trên máy trong < 1s (khớp NFR yêu cầu nghiệp vụ §11.2) |
 | Khóa SQLCipher trong iOS Keychain / Android StrongBox | Không lưu key dạng plaintext |
 | Không lưu SĐT thô offline quá TTL | Cache chỉ giữ `phone_masked` + `lead_id`; SĐT thô chỉ tải khi cần gọi |
 | 1 kết nối realtime, 3 namespace | `pool`, `notify`, `chat` (reserved) — dùng chung, không mở socket thứ 2 |
@@ -827,4 +827,4 @@ Valkey (Redis 8):
 3. **Git Workflow:** Mono-repo (Bazel/Turborepo) hay Multi-repo?
 4. **IaC:** Terraform hay Pulumi?
 
-Giờ bạn đã có **9 file thiết kế chi tiết (~215 KB)**. Hãy review tất cả và trả lời 9 câu hỏi pending còn lại trong `PENDING-QUESTIONS.md` trước khi bắt đầu code.
+Giờ bạn đã có **9 file thiết kế chi tiết (~215 KB)**. Hãy review tất cả và trả lời 9 câu hỏi pending còn lại trước khi bắt đầu code.

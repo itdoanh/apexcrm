@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/apexfintech/crm/services/iam/internal/domain"
+	"github.com/apexfintech/crm/services/iam/internal/service"
 )
 
 // ErrTokenInvalid báo Google ID token không hợp lệ hoặc không xác minh được. Không lộ nguyên nhân cho client.
@@ -47,7 +48,8 @@ func writeProblem(w http.ResponseWriter, status int, code, title, detail string)
 // classify ánh xạ lỗi nghiệp vụ sang mã HTTP, mã có cấu trúc và tiêu đề.
 func classify(err error) (status int, code, title string) {
 	switch {
-	case errors.Is(err, ErrTokenInvalid), errors.Is(err, ErrSessionInvalid):
+	case errors.Is(err, ErrTokenInvalid), errors.Is(err, ErrSessionInvalid),
+		errors.Is(err, service.ErrRefreshTokenInvalid):
 		return http.StatusUnauthorized, "PHIEN_KHONG_HOP_LE", "Chưa xác thực"
 	case errors.Is(err, domain.ErrInvalidInput):
 		return http.StatusBadRequest, "DU_LIEU_KHONG_HOP_LE", "Dữ liệu không hợp lệ"
@@ -61,6 +63,12 @@ func classify(err error) (status int, code, title string) {
 		return http.StatusConflict, "CHUYEN_TRANG_THAI_KHONG_HOP_LE", "Chuyển trạng thái không hợp lệ"
 	case errors.Is(err, domain.ErrInviteUnusable):
 		return http.StatusGone, "LINK_MOI_KHONG_HIEU_LUC", "Link mời không còn hiệu lực"
+	case errors.Is(err, service.ErrPasswordSetupTokenInvalid):
+		return http.StatusGone, "LINK_DAT_MAT_KHAU_KHONG_HIEU_LUC", "Link đặt mật khẩu không còn hiệu lực"
+	case errors.Is(err, service.ErrPasswordNotSet):
+		return http.StatusConflict, "CHUA_DAT_MAT_KHAU", "Tài khoản chưa đặt mật khẩu"
+	case errors.Is(err, domain.ErrSessionDaysOutOfRange):
+		return http.StatusBadRequest, "SO_NGAY_KHONG_HOP_LE", "Số ngày không hợp lệ"
 	default:
 		return http.StatusInternalServerError, "LOI_NOI_BO", "Lỗi nội bộ"
 	}

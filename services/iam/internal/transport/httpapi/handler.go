@@ -32,7 +32,36 @@ type Handler struct {
 	svc      *service.Service
 	verifier GoogleVerifier
 	tokens   *TokenIssuer
-	logger   *slog.Logger
+	// adminTokens phát hành và xác minh access token của System Admin.
+	//
+	// Token quản trị có issuer riêng (`apex-admin-system`) nên tách bạch
+	// hoàn toàn với token của tài khoản nghiệp vụ (`apex-iam`).
+	adminTokens *AdminTokenIssuer
+	logger      *slog.Logger
+	// devLogin cho biết có mở endpoint đăng nhập phát triển hay không.
+	//
+	// Chỉ mở khi `IAM_DEV_LOGIN_ENABLED=true`. Xem `internal/platform/devauth`.
+	devLogin bool
+	// trustedProxyHeader là header chứa IP client thật khi IAM nằm sau
+	// reverse proxy tin cậy. Rỗng thì lấy từ RemoteAddr.
+	trustedProxyHeader string
+	// refreshTTL là thời gian sống của refresh token, dùng để đặt cookie.
+	refreshTTL time.Duration
+	// refreshCookieName là tên cookie chứa refresh token.
+	//
+	// Mặc định `__Host-apex_refresh`. Môi trường phát triển chạy HTTP đổi
+	// tên để bỏ ràng buộc `__Host-` (bắt buộc có `Secure`).
+	refreshCookieName string
+	// adminRefreshCookieName là tên cookie chứa refresh token của System
+	// Admin.
+	//
+	// Tách riêng cookie của tài khoản nghiệp vụ: hai cổng dùng hai cơ chế
+	// phiên khác nhau, trộn lẫn sẽ khiến một cổng đăng xuất nhầm cổng kia.
+	adminRefreshCookieName string
+	// refreshCookieSecure cho biết cookie có thuộc tính `Secure` hay không.
+	refreshCookieSecure bool
+	// clk cung cấp thời gian cho các thao tác của System Admin.
+	clk service.Clock
 }
 
 // NewHandler tạo Handler. Trả lỗi nếu thiếu phụ thuộc.
@@ -40,7 +69,131 @@ func NewHandler(svc *service.Service, verifier GoogleVerifier, tokens *TokenIssu
 	if svc == nil || verifier == nil || tokens == nil || logger == nil {
 		return nil, errors.New("thiếu phụ thuộc cho lớp HTTP IAM")
 	}
-	return &Handler{svc: svc, verifier: verifier, tokens: tokens, logger: logger}, nil
+	return &Handler{
+		svc:                    svc,
+		verifier:               verifier,
+		tokens:                 tokens,
+		logger:                 logger,
+		refreshTTL:             svc.RefreshTokenTTL(),
+		refreshCookieName:      defaultRefreshCookieName,
+		adminRefreshCookieName: defaultAdminRefreshCookieName,
+		refreshCookieSecure:    true,
+	}, nil
+}
+
+// NewHandlerWithDevLogin tạo Handler có thể mở endpoint đăng nhập phát triển.
+//
+// Dùng trong môi trường phát triển, nơi không có Google OAuth client id thật.
+func NewHandlerWithDevLogin(svc *service.Service, verifier GoogleVerifier, tokens *TokenIssuer, logger *slog.Logger, devLogin bool) (*Handler, error) {
+	h, err := NewHandler(svc, verifier, tokens, logger)
+	if err != nil {
+		return nil, err
+	}
+	h.devLogin = devLogin
+	return h, nil
+}
+
+// NewHandlerWithSession tạo Handler đầy đủ cho môi trường thật.
+//
+// trustedProxyHeader là header chứa IP client thật khi IAM nằm sau reverse
+// proxy tin cậy (Nginx). Rỗng thì lấy IP từ RemoteAddr.
+//
+// refreshCookieName là tên cookie chứa refresh token. Rỗng thì dùng
+// `__Host-apex_refresh`. refreshCookieSecure tắt thuộc tính `Secure` của
+// cookie — chỉ dùng ở môi trường phát triển chạy HTTP.
+func NewHandlerWithSession(
+	svc *service.Service,
+	verifier GoogleVerifier,
+	tokens *TokenIssuer,
+	logger *slog.Logger,
+	devLogin bool,
+	trustedProxyHeader string,
+	refreshCookieName string,
+	refreshCookieSecure bool,
+) (*Handler, error) {
+	h, err := NewHandlerWithDevLogin(svc, verifier, tokens, logger, devLogin)
+	if err != nil {
+		return nil, err
+	}
+	h.trustedProxyHeader = trustedProxyHeader
+	if refreshCookieName != "" {
+		h.refreshCookieName = refreshCookieName
+	}
+	h.refreshCookieSecure = refreshCookieSecure
+	return h, nil
+}
+
+// NewHandlerWithAdmin tạo Handler có thêm phần xác thực System Admin.
+//
+// adminTokens phát hành và xác minh access token riêng cho System Admin
+// (issuer `apex-admin-system`). clk là đồng hồ dùng cho thao tác 2FA.
+//
+// Hàm này là cách duy nhất để mở endpoint quản trị: nếu không có
+// adminTokens, các route quản trị trả 404.
+func NewHandlerWithAdmin(
+	svc *service.Service,
+	verifier GoogleVerifier,
+	tokens *TokenIssuer,
+	adminTokens *AdminTokenIssuer,
+	clk service.Clock,
+	logger *slog.Logger,
+) (*Handler, error) {
+	h, err := NewHandler(svc, verifier, tokens, logger)
+	if err != nil {
+		return nil, err
+	}
+	if adminTokens == nil {
+		return nil, errors.New("thiếu bộ phát token quản trị")
+	}
+	if clk == nil {
+		return nil, errors.New("thiếu đồng hồ cho lớp HTTP quản trị")
+	}
+	h.adminTokens = adminTokens
+	h.clk = clk
+	return h, nil
+}
+
+// EnableAdmin bật luồng xác thực System Admin cho Handler.
+//
+// Phải gọi trước khi phục vụ request, nếu không các endpoint quản trị trả
+// 404. Hàm này cũng gắn bộ xác thực (băm mật khẩu, mã hóa TOTP) vào
+// service.
+func (h *Handler) EnableAdmin(adminTokens *AdminTokenIssuer, clk service.Clock) error {
+	if adminTokens == nil {
+		return errors.New("thiếu bộ phát token quản trị")
+	}
+	if clk == nil {
+		return errors.New("thiếu đồng hồ cho lớp HTTP quản trị")
+	}
+	h.adminTokens = adminTokens
+	h.clk = clk
+	return nil
+}
+
+// SetAdminRefreshCookieName đổi tên cookie refresh token của System Admin.
+//
+// Môi trường phát triển chạy HTTP cần đổi tên cookie để bỏ ràng buộc
+// `__Host-` (bắt buộc có `Secure`).
+func (h *Handler) SetAdminRefreshCookieName(name string) {
+	if name != "" {
+		h.adminRefreshCookieName = name
+	}
+}
+
+// clock trả về đồng hồ của Handler, hoặc đồng hồ hệ thống nếu chưa gán.
+func (h *Handler) clock() time.Time {
+	if h.clk == nil {
+		return time.Now()
+	}
+	return h.clk.Now()
+}
+
+// refreshTokenTTL tra thời gian sống của refresh token.
+func (h *Handler) refreshTokenTTL() time.Duration {
+	if h.refreshTTL <= 0 {
+		return 7 * 24 * time.Hour
+	}
+	return h.refreshTTL
 }
 
 // UserDTO là hồ sơ trả về cho client. Không chứa google_sub hay thông tin nội bộ khác.
@@ -112,6 +265,9 @@ type loginResponse struct {
 }
 
 // LoginGoogle đăng nhập bằng Google ID token. Chỉ hồ sơ ACTIVE mới nhận access token.
+//
+// Cùng lúc đó server cấp refresh token xoay vòng gắn `device_id` và đặt vào
+// cookie HttpOnly (`yeucau.md` §5.4).
 func (h *Handler) LoginGoogle(w http.ResponseWriter, r *http.Request) {
 	var req googleLoginRequest
 	if err := decodeJSON(w, r, &req); err != nil {
@@ -128,10 +284,58 @@ func (h *Handler) LoginGoogle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, h.logger, r, err)
 		return
 	}
-	token, err := h.tokens.Issue(user)
+	h.respondLogin(w, r, user)
+}
+
+// respondLogin cấp access token và refresh token, rồi ghi phản hồi.
+//
+// Hàm này dùng chung cho đăng nhập Google và đăng nhập phát triển, để hai
+// luồng cấp token giống hệt nhau.
+func (h *Handler) respondLogin(w http.ResponseWriter, r *http.Request, user domain.User) {
+	// Tính quyền hiệu lực trước khi phát token.
+	//
+	// Tập quyền này dùng cho ba mục đích:
+	//   - Ghi vào claim `caps` của access token, làm phương án dự phòng khi
+	//     Gateway không đọc được bản sao trên Valkey.
+	//   - Ghi bản sao trên Valkey để Gateway chặn API theo quyền.
+	//   - Lần gọi manifest sau đó sẽ dùng cùng nguồn sự thật.
+	caps, err := h.svc.EffectiveCapabilities(r.Context(), user.ID)
+	if err != nil {
+		// Không chặn đăng nhập: quyền tính lỗi không phải lý do để từ chối
+		// người dùng hợp lệ. Token sẽ không có claim `caps`, và Gateway sẽ
+		// dựa vào bản sao Valkey.
+		h.logger.Warn("không tính được quyền hiệu lực lúc đăng nhập",
+			"user_id", user.ID, "error", err)
+	}
+	granted := caps.GrantedCapabilities()
+
+	token, err := h.tokens.IssueWithCapabilities(user, granted)
 	if err != nil {
 		writeError(w, h.logger, r, err)
 		return
+	}
+	// Ghi bản sao quyền lên Valkey để Gateway chặn API theo quyền ngay từ
+	// phiên đầu tiên.
+	h.svc.SyncCapabilityForUser(r.Context(), user.ID)
+	// `device_id` bat buoc: refresh token phai gan vao mot thiet bi cu the.
+	//
+	// Client web sinh UUID va luu o localStorage. Neu client khong gui header
+	// nay, dang nhap van thanh cong (access token van dung duoc) nhung khong co
+	// refresh token — phien se het han sau 15 phut va nguoi dung phai dang nhap
+	// lai. Day la hanh vi dung cho client cu hon, khong chan dang nhap.
+	deviceID, coDevice := readDeviceID(r)
+	if coDevice {
+		secret, err := h.svc.CapRefreshToken(
+			r.Context(), user, deviceID, r.UserAgent(), clientIP(r, h.trustedProxyHeader),
+		)
+		if err != nil {
+			writeError(w, h.logger, r, err)
+			return
+		}
+		// `Max-Age` của cookie phải bằng hạn lưu trong database, nếu không
+		// client tưởng còn phiên trong khi server đã xoá token (hoặc ngược
+		// lại, phiên bị đứt oan). Hạn lấy từ cấu hình phiên hiện tại.
+		h.setRefreshCookie(w, secret, int(h.svc.StaffSessionTTL(r.Context()).Seconds()))
 	}
 	writeJSON(w, http.StatusOK, loginResponse{
 		AccessToken: token,

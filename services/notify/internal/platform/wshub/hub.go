@@ -93,9 +93,20 @@ func New(logger *slog.Logger) *Hub {
 
 // ServeHTTP nâng cấp kết nối thành WebSocket và đăng ký phiên.
 //
-// Người dùng đã được xác thực bằng Bearer token ở middleware trước khi tới đây.
-func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request, userID string) {
-	conn, err := h.upgrader.Upgrade(w, r, nil)
+// Người dùng đã được xác thực bằng access token ở handler trước khi tới đây.
+//
+// `subprotocol` là giá trị header `Sec-WebSocket-Protocol` mà client đã gửi.
+// Hub trả lại đúng giá trị này trong phản hồi 101, vì RFC 6455 §4.1 yêu cầu
+// server phải chọn một subprotocol từ danh sách client gửi; nếu không trả,
+// trình duyệt đóng kết nối ngay.
+func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request, userID string, subprotocol string) {
+	// Header phản hồi riêng cho `Upgrade`, vì thư viện WebSocket tự ghi dòng
+	// phản hồi 101 ra socket đã chiếm quyền, không dùng `w.Header()`.
+	responseHeader := http.Header{}
+	if subprotocol != "" {
+		responseHeader.Set("Sec-WebSocket-Protocol", subprotocol)
+	}
+	conn, err := h.upgrader.Upgrade(w, r, responseHeader)
 	if err != nil {
 		// Đã ghi phản hồi lỗi bởi thư viện WebSocket.
 		h.logger.WarnContext(r.Context(), "nâng cấp WebSocket thất bại", "error", err)

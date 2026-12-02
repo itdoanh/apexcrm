@@ -45,6 +45,8 @@ const (
 	ResourceTypeUser     = "USER"
 	ResourceTypeSource   = "LEAD_SOURCE"
 	ResourceTypeAPI      = "API"
+	// ResourceTypeOrphanHold là data treo của nhân sự nghỉ việc.
+	ResourceTypeOrphanHold = "ORPHAN_HOLD"
 )
 
 // AuditEvent là một dòng nhật ký kiểm toán bất biến.

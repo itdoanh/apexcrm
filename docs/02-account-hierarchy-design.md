@@ -420,7 +420,7 @@ CREATE TABLE users (
   full_name VARCHAR(255),
   avatar_url TEXT,
   
-  -- Mã Nhân viên (Phase 1 Readiness Hook - xem yeucau.md §9.2)
+  -- Mã Nhân viên (Phase 1 Readiness Hook - xem yêu cầu nghiệp vụ §9.2)
   -- Sinh tự động bằng sequence, format chuẩn toàn công ty: APX-000182
   employee_code VARCHAR(32) UNIQUE NOT NULL,   -- DEFAULT xem DDL sequence bên dưới
   
@@ -460,7 +460,7 @@ CREATE TABLE users (
   INDEX idx_status (status)
 );
 
--- Sequence sinh Mã Nhân viên chuẩn toàn công ty (Phase 1 Readiness Hook - yeucau.md §9.2)
+-- Sequence sinh Mã Nhân viên chuẩn toàn công ty (Phase 1 Readiness Hook - yêu cầu nghiệp vụ §9.2)
 CREATE SEQUENCE employee_code_seq START 1;
 ALTER TABLE users ALTER COLUMN employee_code
   SET DEFAULT ('APX-' || LPAD(nextval('employee_code_seq')::TEXT, 6, '0'));
@@ -508,7 +508,7 @@ CREATE TABLE org_nodes (
   INDEX idx_tree_active (tree_id, is_active)
 );
 
--- Bảng Cờ tính năng theo nút tổ chức (Phase 1 Readiness Hook - yeucau.md §9.2)
+-- Bảng Cờ tính năng theo nút tổ chức (Phase 1 Readiness Hook - yêu cầu nghiệp vụ §9.2)
 -- Cơ chế Bật/Tắt Kép (System Admin + Cấp quản lý) cho các tính năng Phase 3.
 CREATE TABLE org_node_feature_flags (
   id BIGINT PRIMARY KEY,

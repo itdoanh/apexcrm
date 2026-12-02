@@ -90,6 +90,14 @@ func (s *Service) SetPolicy(ctx context.Context, a domain.Actor, in PolicyInput)
 	if err := a.Authorize(); err != nil {
 		return domain.Policy{}, err
 	}
+	if err := requireCapability(a, domain.CapabilityNotificationPolicyConfigure); err != nil {
+		return domain.Policy{}, err
+	}
+	if in.ScopeType == domain.ScopeOrgNodeAncestor {
+		if err := requireCapability(a, domain.CapabilityNotificationPolicyManageSubordinates); err != nil {
+			return domain.Policy{}, err
+		}
+	}
 	if err := authorizePolicyScope(a, in.ScopeType, in.TargetPath, in.TargetUser); err != nil {
 		return domain.Policy{}, err
 	}

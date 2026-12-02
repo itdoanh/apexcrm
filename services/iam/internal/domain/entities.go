@@ -19,6 +19,29 @@ type User struct {
 	ActivatedAt        time.Time
 	DeactivatedAt      time.Time
 	ReactivatedAt      time.Time
+	// TokenVersion là số thứ tự phiên của người dùng.
+	//
+	// Mỗi lần người dùng rời khỏi trạng thái ACTIVE thì số này tăng 1. Access
+	// token mang claim `token_version` tại thời điểm cấp; Gateway/BFF so sánh
+	// claim đó với giá trị đang hiệu lực trong Valkey để thu hồi phiên tức thì
+	// khi nhân sự nghỉ việc (`yeucau.md` §5.4).
+	TokenVersion int64
+	// PasswordHash là chuỗi PHC argon2id của mật khẩu tài khoản.
+	//
+	// Rỗng nghĩa là tài khoản chưa đặt mật khẩu: chỉ đăng nhập được bằng
+	// Google. Sau khi hồ sơ được phê duyệt, hệ thống gửi link đặt mật khẩu,
+	// người dùng đặt mật khẩu thì trường này được điền và từ đó đăng nhập
+	// được bằng cả hai cách.
+	//
+	// Không bao giờ trả chuỗi này ra ngoài tầng service.
+	PasswordHash string
+	// PasswordSetAt là thời điểm mật khẩu được đặt lần cuối.
+	PasswordSetAt time.Time
+	// GoogleBound là true khi hồ sơ đã gắn Google ID.
+	//
+	// Hồ sơ tạo trước (không có Google ID) chỉ đăng nhập được bằng mật khẩu
+	// cho tới khi lần đăng nhập Google đầu tiên tự liên kết.
+	GoogleBound bool
 }
 
 // Tree là một cây tổ chức độc lập (mỗi CEO là một cây).

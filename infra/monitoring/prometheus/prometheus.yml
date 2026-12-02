@@ -4,6 +4,22 @@
 # endpoint Prometheus o Giai doan 1 (xem `docs/06` §3.4).
 #
 # File nay duoc mount read-only vao container. Khong chua secret.
+#
+# --- Cach service duoc scrape ---------------------------------------------
+#
+# He thong co hai cach chay song song:
+#
+#   1. **Ung dung chay bang tien trinh native tren host** (che do mac dinh
+#      cua moi truong dev, xem `scripts/run-native.ps1`). Service lang nghe
+#      tren `127.0.0.1` cua host, khong co ten DNS trong mang Docker.
+#   2. **Ung dung chay trong container** (khi dung `docker-compose.app.yml`).
+#      Service co ten DNS theo ten service trong compose.
+#
+# Vì vậy moi job scrape duoc khai bao **hai** target: mot target trong mang
+# Docker (`iam:8081`) va mot target qua `host.docker.internal` cho app native.
+#
+# Target nao khong phai host nao se bao `down`, va Prometheus tu loai no khoi
+# bieu do. Hai target can dung mot `job` de Grafana gom nhom theo dich vu.
 
 global:
   # 15 giay: du nhanh cho moi truong dev, khong ton phi khi len production.
@@ -25,34 +41,60 @@ scrape_configs:
   # bi chan do lech cong.
   - job_name: apex-gateway
     static_configs:
+      # App native tren host.
+      - targets:
+          - host.docker.internal:8080
+        labels:
+          component: gateway
+          runtime: native
+      # App trong container Docker.
       - targets:
           - gateway-bff:8080
         labels:
           component: gateway
+          runtime: container
 
   # IAM: xac thuc, phan quyen, manifest, danh ba.
   - job_name: apex-iam
     static_configs:
       - targets:
+          - host.docker.internal:8081
+        labels:
+          component: iam
+          runtime: native
+      - targets:
           - iam:8081
         labels:
           component: iam
+          runtime: container
 
   # Lead: CRUD, nhap Excel/CSV, webhook, quy tac SLA.
   - job_name: apex-leads
     static_configs:
       - targets:
+          - host.docker.internal:8082
+        labels:
+          component: leads
+          runtime: native
+      - targets:
           - leads:8082
         labels:
           component: leads
+          runtime: container
 
   # Thong bao: trung tam thong bao, WebSocket hub, bo gom tin.
   - job_name: apex-notify
     static_configs:
       - targets:
+          - host.docker.internal:8083
+        labels:
+          component: notify
+          runtime: native
+      - targets:
           - notify:8083
         labels:
           component: notify
+          runtime: container
 
   # Valkey: bo dem va hang doi SLA. Valkey khong tu xuat `/metrics`, nen scrape
   # qua exporter.

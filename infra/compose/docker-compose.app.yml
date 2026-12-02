@@ -61,10 +61,60 @@ services:
       IAM_GOOGLE_CLIENT_ID: ${IAM_GOOGLE_CLIENT_ID}
       IAM_JWT_SECRET: ${IAM_JWT_SECRET}
       IAM_KAFKA_BROKERS: kafka:19092
+      # Thoi gian song cua refresh token (xoay vong theo yeucau.md §5.4).
+      # Mac dinh 30 ngay.
+      IAM_REFRESH_TOKEN_TTL_SECONDS: ${IAM_REFRESH_TOKEN_TTL_SECONDS:-2592000}
+      # Ten cookie chua refresh token va thuoc tinh `Secure`.
+      #
+      # Mac dinh `__Host-apex_refresh` + `Secure` chi dung cho moi truong co
+      # TLS. Moi truong dev chay HTTP phai doi ten cookie va tat `Secure`,
+      # vi trinh duyet bo qua cookie `Secure` tren ket noi khong ma hoa.
+      IAM_REFRESH_COOKIE_NAME: ${IAM_REFRESH_COOKIE_NAME:-apex_refresh}
+      IAM_REFRESH_COOKIE_INSECURE: ${IAM_REFRESH_COOKIE_INSECURE:-true}
+      # Nginx nam truoc Gateway nen IP client thay phai doc tu header do
+      # Nginx dat, khong lay tu RemoteAddr.
+      IAM_TRUSTED_PROXY_HEADER: X-Forwarded-For
+      # IAM ghi ban sao `token_version` vao Valkey de Gateway/BFF thu hoi phien
+      # ngay lap tuc khi nhan su nghi viec (yeucau.md §5.4).
+      #
+      # `IAM_VALKEY_DB` phai trung voi `GATEWAY_VALKEY_DB`: hai service cung
+      # doc/ghi mot key `gw:tv:<user_id>`.
+      IAM_VALKEY_ADDR: valkey:6379
+      IAM_VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
+      IAM_VALKEY_DB: ${GATEWAY_VALKEY_DB:-1}
+      # --- Luong xac thuc System Admin ---
+      #
+      # Tai khoan quan tri nam ngoai cay to chuc, co cong dang nhap rieng va
+      # JWT issuer rieng (`apex-admin-system`, xem `yeucau.md` §2.1).
+      #
+      # `IAM_ADMIN_AUTH_ENABLED` bat luong nay. Mac dinh TAT: moi truong chi
+      # dung cong Business khong can khoa TOTP.
+      IAM_ADMIN_AUTH_ENABLED: ${IAM_ADMIN_AUTH_ENABLED:-false}
+      # Khoa AES-256-GCM (base64, giai mra dung 32 byte) ma hoa bi mat TOTP
+      # cua tai khoan quan tri.
+      #
+      # Bat buoc khi `IAM_ADMIN_AUTH_ENABLED=true`. KHONG dat khoa co dinh
+      # trong ma nguon, va KHONG dung chung khoa nay cho muc dich khac.
+      IAM_ADMIN_TOTP_KEY: ${IAM_ADMIN_TOTP_KEY:-}
+      # --- Cau noi noi bo cho tang quan tri xuyen cay (phiên 38) ---
+      #
+      # IAM lam cau noi toi service Lead va service Thong bao qua mang noi bo,
+      # xac thuc bang credential dung chung (`X-Internal-Token`).
+      #
+      # Ly do: tai khoan System Admin nam ngoai cay to chuc nen token cua no
+      # khong mang `tree_id`, va route nghiep vu cua hai service kia tra quyen
+      # theo `user_id` nghiep vu. Cai duong nay giu nguyen ranh gioi cong
+      # (xem `yeucau.md` §2.1).
+      IAM_LEADS_URL: http://leads:8082
+      IAM_LEADS_INTERNAL_TOKEN: ${LEADS_INTERNAL_TOKEN:-}
+      IAM_NOTIFY_URL: http://notify:8083
+      IAM_NOTIFY_INTERNAL_TOKEN: ${NOTIFY_INTERNAL_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
       kafka:
+        condition: service_healthy
+      valkey:
         condition: service_healthy
     mem_limit: 512m
 
@@ -84,6 +134,11 @@ services:
       LEADS_PHONE_MASK: ${LEADS_PHONE_MASK:-*****}
       LEADS_PHONE_MASK_PREFIX: ${LEADS_PHONE_MASK_PREFIX:-0}
       LEADS_PHONE_MASK_SUFFIX: ${LEADS_PHONE_MASK_SUFFIX:-0}
+      # Credential dung chung voi IAM de xac thuc cac endpoint quan tri noi
+      # bo (doc lead/hoa hong/trang thai/SLA xuyen cay cho System Admin).
+      #
+      # Rong thi cac endpoint noi bo tra 401 cho moi request.
+      LEADS_INTERNAL_TOKEN: ${LEADS_INTERNAL_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -105,6 +160,11 @@ services:
       NOTIFY_VALKEY_ADDR: valkey:6379
       NOTIFY_VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
       NOTIFY_VALKEY_DB: ${NOTIFY_VALKEY_DB:-0}
+      # Credential dung chung voi IAM de xac thuc cac endpoint quan tri noi
+      # bo (cau hinh chinh sach thong bao theo cay cho System Admin).
+      #
+      # Rong thi cac endpoint noi bo tra 401 cho moi request.
+      NOTIFY_INTERNAL_TOKEN: ${NOTIFY_INTERNAL_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy

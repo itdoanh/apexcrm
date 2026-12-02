@@ -96,6 +96,7 @@ func withTelemetry(sink AuditSink, logger *slog.Logger, next http.Handler, timeo
 		if holder.found {
 			ev.ActorType = domain.ActorTypeFor(holder.actor.Level)
 			ev.ActorID = holder.actor.UserID
+			ev.ActorEmail = holder.actor.Email
 			ev.ActorOrgPath = holder.actor.OrgPath
 			ev.TreeID = holder.actor.TreeID
 		} else {

@@ -20,6 +20,7 @@ import (
 	"github.com/apexfintech/crm/services/iam/internal/repository"
 	"github.com/apexfintech/crm/services/iam/internal/service"
 	"github.com/apexfintech/crm/services/iam/internal/transport/httpapi"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // fakeClock là đồng hồ được inject để kiểm soát hạn token và link mời.
@@ -54,6 +55,9 @@ type env struct {
 	server *httptest.Server
 	svc    *service.Service
 	clock  *fakeClock
+	// pool là kết nối PostgreSQL của test, dùng để đọc dữ liệu mà API
+	// không trả về (ví dụ token đặt mật khẩu nằm trong sự kiện outbox).
+	pool *pgxpool.Pool
 }
 
 // newEnv dựng stack HTTP: router, middleware, handler, service và repository trên PostgreSQL test riêng.
@@ -82,8 +86,11 @@ func newEnv(t *testing.T) *env {
 	ready := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
 	server := httptest.NewServer(httpapi.NewRouter(h, ready, logger, metrics.New()))
 	t.Cleanup(server.Close)
-	return &env{server: server, svc: svc, clock: clock}
+	return &env{server: server, svc: svc, clock: clock, pool: pool}
 }
+
+// db trả về kết nối PostgreSQL của test.
+func (e *env) db() *pgxpool.Pool { return e.pool }
 
 // provisionCEO tạo cây và CEO đang hoạt động, trả về cây và hồ sơ CEO.
 func (e *env) provisionCEO(t *testing.T) (domain.Tree, domain.User) {

@@ -1,11 +1,11 @@
 {
   "uid": "apex-crm-overview",
   "title": "Apex CRM - Tong quan",
-  "description": "Tong quan van hanh: luong request HTTP, do tre, va tinh trang ha tang.",
+  "description": "Tong quan van hanh: luong request HTTP, do tre, va tinh trang ha tang cua toan he thong.",
   "tags": ["apex", "crm"],
   "timezone": "Asia/Ho_Chi_Minh",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "30s",
   "time": {
     "from": "now-1h",
@@ -21,9 +21,10 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "query": "label_values(apex_leads_http_requests_total, component)",
+        "query": "label_values(apex_gateway_http_requests_total, component)",
         "includeAll": true,
         "multi": true,
+        "allValue": ".*",
         "current": {
           "text": "All",
           "value": "$__all"
@@ -36,7 +37,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Luong request HTTP (req/s)",
-      "description": "So request moi moi giay theo tung service.",
+      "description": "So request moi moi giay theo tung service. Nhan `component` do Prometheus gan khi scrape, khong phai nhan cua chinh service.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -50,7 +51,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (component) (rate(apex_leads_http_requests_total{component=~\"$service\"}[5m]))",
+          "expr": "sum by (component) (rate({__name__=~\"apex_.+_http_requests_total\", component=~\"$service\"}[5m]))",
           "legendFormat": "{{component}}"
         }
       ],
@@ -70,7 +71,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Ty le loi HTTP (%)",
-      "description": "Phan tram request tra ma 4xx va 5xx.",
+      "description": "Phan tram request tra ma 4xx va 5xx tren toan he thong.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -84,12 +85,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(apex_leads_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(apex_leads_http_requests_total[5m])), 0.001) * 100",
+          "expr": "sum(rate({__name__=~\"apex_.+_http_requests_total\", component=~\"$service\", status=~\"5..\"}[5m])) / clamp_min(sum(rate({__name__=~\"apex_.+_http_requests_total\", component=~\"$service\"}[5m])), 0.001) * 100",
           "legendFormat": "5xx"
         },
         {
           "refId": "B",
-          "expr": "sum(rate(apex_leads_http_requests_total{status=~\"4..\"}[5m])) / clamp_min(sum(rate(apex_leads_http_requests_total[5m])), 0.001) * 100",
+          "expr": "sum(rate({__name__=~\"apex_.+_http_requests_total\", component=~\"$service\", status=~\"4..\"}[5m])) / clamp_min(sum(rate({__name__=~\"apex_.+_http_requests_total\", component=~\"$service\"}[5m])), 0.001) * 100",
           "legendFormat": "4xx"
         }
       ],
@@ -110,7 +111,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Do tre p50 / p95 / p99 (giay)",
-      "description": "Pho gian do tre cua request HTTP. Nguong SLA nen theo doi p95 va p99.",
+      "description": "Pho gian do tre cua request HTTP tren toan he thong. Nguong SLA nen theo doi p95 va p99.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -124,17 +125,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(apex_leads_http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate({__name__=~\"apex_.+_http_request_duration_seconds_bucket\", component=~\"$service\"}[5m])))",
           "legendFormat": "p50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(apex_leads_http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate({__name__=~\"apex_.+_http_request_duration_seconds_bucket\", component=~\"$service\"}[5m])))",
           "legendFormat": "p95"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(apex_leads_http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate({__name__=~\"apex_.+_http_request_duration_seconds_bucket\", component=~\"$service\"}[5m])))",
           "legendFormat": "p99"
         }
       ],
@@ -154,7 +155,7 @@
       "id": 4,
       "type": "stat",
       "title": "Request dang xu ly",
-      "description": "So request HTTP dang duoc xu ly.",
+      "description": "So request HTTP dang duoc xu ly tren toan he thong.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -168,7 +169,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(apex_leads_http_requests_in_flight)"
+          "expr": "sum({__name__=~\"apex_.+_http_requests_in_flight\", component=~\"$service\"})"
         }
       ],
       "fieldConfig": {
@@ -299,7 +300,7 @@
       "id": 8,
       "type": "stat",
       "title": "Target dang hoat dong",
-      "description": "So target ma Prometheus scrape thanh cong.",
+      "description": "So target ma Prometheus scrape thanh cong, va so target dang bi loi.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -313,7 +314,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(up == 1)"
+          "expr": "count(up{job=~\"apex-.*\"} == 1)",
+          "legendFormat": "target dang hoat dong"
+        },
+        {
+          "refId": "B",
+          "expr": "count(up{job=~\"apex-.*\"} == 0)",
+          "legendFormat": "target dang loi"
         }
       ],
       "fieldConfig": {

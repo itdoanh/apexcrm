@@ -3,7 +3,7 @@
 **Mục tiêu:** quy định rõ ai được quyền định nghĩa và ghi vào bảng `leads`, để
 không xảy ra tình trạng nhiều service cùng sửa schema của một bảng.
 
-**Cơ sở:** `yeucau.md` §2, §3, §5.3; `docs/06-technology-stack.md` phân hệ 3, 4, 5, 6.
+**Cơ sở:** yêu cầu nghiệp vụ §2, §3, §5.3; `docs/06-technology-stack.md` phân hệ 3, 4, 5, 6.
 
 ---
 
@@ -152,7 +152,7 @@ Cả hai trường hợp đều là "tăng phiên bản trạng thái", nên kh�
 
 1. Thêm file migration mới trong `services/leads/migrations/` theo đúng thứ tự
    đánh số. **Không** thêm file migration trong thư mục `crates/`.
-2. Cập nhật `yeucau.md` §5.3 nếu cột thuộc nhóm danh mục cốt lõi.
+2. Cập nhật yêu cầu nghiệp vụ §5.3 nếu cột thuộc nhóm danh mục cốt lõi.
 3. Kiểm tra các crate Rust có truy vấn bảng `leads`:
    - `crates/apex-routing-rs/src/phan_bo.rs`
    - `crates/apex-pool-rs/src/claim.rs`

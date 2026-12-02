@@ -99,3 +99,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func invalidInput(format string, args ...any) error {
 	return fmt.Errorf("%s: %w", fmt.Sprintf(format, args...), domain.ErrInvalidInput)
 }
+
+// errForbidden tạo lỗi không đủ quyền với thông báo tiếng Việt.
+func errForbidden(message string) error {
+	return fmt.Errorf("%s: %w", message, domain.ErrForbidden)
+}

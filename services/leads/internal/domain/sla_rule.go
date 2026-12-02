@@ -34,6 +34,11 @@ const SLADefaultTimezone = "Asia/Ho_Chi_Minh"
 // luật tham chiếu trạng thái bằng mã chữ `status_code` chứ không phải `status_id`.
 type SlaRule struct {
 	ID int64
+	// TreeID là cây tổ chức sở hữu luật SLA này.
+	//
+	// Mỗi cây có bộ luật SLA riêng (migration 0015). TreeID = 0 là bộ mẫu của
+	// hệ thống, dùng để sinh bản sao cho cây mới.
+	TreeID int64
 	// StatusCode là mã trạng thái mà luật theo dõi.
 	StatusCode string
 	// CounterStep là bậc đếm cụ thể mà luật áp dụng. Nil nghĩa là áp dụng cho

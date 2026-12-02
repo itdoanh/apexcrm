@@ -22,19 +22,103 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use apex_audit_rs::batch::{BatchWriter, ClickHouseWriter, DongAuditLog};
 use apex_audit_rs::event::SuKienKiemToan;
-use apex_audit_rs::outbox::{BoDocOutbox, CauHinh, ket_noi_pool};
+use apex_audit_rs::outbox::{BoDocOutbox, CauHinh};
 use clickhouse::{Client, Row};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row as SqlxRow};
 
 static DEM: AtomicU64 = AtomicU64::new(0);
 
 /// Kết nối PostgreSQL kiểm thử.
+///
+/// Test chạy trong schema riêng (`audit_test`) để không tranh chấp với
+/// consumer `apex-audit-rs` đang chạy thật. Cả hai cùng đọc bảng
+/// `outbox_audit_events` và đánh dấu `published_at`; nếu dùng chung schema
+/// thì consumer có thể đọc mất dòng của test trước khi test kịp kiểm chứng.
+///
+/// `search_path` phải được đặt trong `after_connect` chứ không phải bằng
+/// câu lệnh `SET` thủ công: pool có nhiều kết nối, mà `SET` chỉ có hiệu lực
+/// trên kết nối đã dùng để chạy lệnh đó. Bộ đọc outbox tự mở kết nối riêng,
+/// nên nếu không đặt `search_path` ở mức pool thì nó sẽ quét nhầm bảng của
+/// hệ thống đang chạy thật.
 async fn ket_noi_db() -> PgPool {
     let url = std::env::var("AUDIT_TEST_DATABASE_URL").expect("thiếu biến AUDIT_TEST_DATABASE_URL");
-    ket_noi_pool(&url)
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query(DAT_SEARCH_PATH)
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
         .await
-        .expect("kết nối PostgreSQL kiểm thử")
+        .expect("kết nối PostgreSQL kiểm thử");
+
+    sqlx::query(CAU_TAO_SCHEMA)
+        .execute(&pool)
+        .await
+        .expect("tạo schema kiểm thử");
+    sqlx::raw_sql(CAU_TAO_BANG)
+        .execute(&pool)
+        .await
+        .expect("tạo bảng outbox trong schema kiểm thử");
+
+    pool
 }
+
+/// `search_path` cho mọi kết nối của pool kiểm thử.///
+/// Phải đặt trong `after_connect` chứ không phải bằng câu lệnh `SET` thủ
+/// công: pool có nhiều kết nối, mà `SET` chỉ có hiệu lực trên kết nối đã
+/// dùng để chạy lệnh đó. Bộ đọc outbox tự mở kết nối riêng, nên nếu không
+/// đặt `search_path` ở mức pool thì nó sẽ quét nhầm bảng của hệ thống đang
+/// chạy thật.
+const DAT_SEARCH_PATH: &str = "SET search_path TO audit_test, public";
+
+/// Lệnh tạo schema kiểm thử nếu chưa có.
+const CAU_TAO_SCHEMA: &str = "CREATE SCHEMA IF NOT EXISTS audit_test";
+
+/// Tạo bảng outbox riêng cho schema kiểm thử.
+///
+/// Cấu trúc bảng giữ nguyên so với `services/leads/migrations/0010_outbox_audit_events.sql`.
+/// Schema riêng được xoá trước khi tạo để mỗi lần chạy đều sạch.
+///
+/// Dùng `raw_sql` vì `query` chỉ chạy được một câu lệnh chuẩn bị (prepared
+/// statement), còn PostgreSQL không cho phép nhiều câu lệnh trong một
+/// prepared statement.
+const CAU_TAO_BANG: &str = r#"
+DROP TABLE IF EXISTS audit_test.outbox_audit_events;
+CREATE TABLE audit_test.outbox_audit_events (
+    id              BIGSERIAL     PRIMARY KEY,
+    event_id        UUID          NOT NULL UNIQUE,
+    event_type      VARCHAR(64)   NOT NULL,
+    tree_id         BIGINT        NOT NULL DEFAULT 0,
+    actor_type      VARCHAR(20)   NOT NULL CHECK (actor_type IN ('ADMIN', 'BUSINESS_USER', 'SYSTEM')),
+    actor_id        UUID          NULL,
+    actor_email     VARCHAR(255)  NOT NULL DEFAULT '',
+    actor_org_path  LTREE         NULL,
+    action          VARCHAR(64)   NOT NULL,
+    resource_type   VARCHAR(40)   NOT NULL,
+    resource_id     VARCHAR(64)   NOT NULL DEFAULT '',
+    http_method     VARCHAR(10)   NOT NULL DEFAULT '',
+    http_path       VARCHAR(512)  NOT NULL DEFAULT '',
+    http_status     INT           NOT NULL DEFAULT 0,
+    ip_address      VARCHAR(45)   NOT NULL DEFAULT '',
+    user_agent      VARCHAR(512)  NOT NULL DEFAULT '',
+    device_id       VARCHAR(128)  NOT NULL DEFAULT '',
+    before_state    JSONB         NULL,
+    after_state     JSONB         NULL,
+    changed_fields  TEXT[]        NOT NULL DEFAULT '{}',
+    risk_flag       SMALLINT      NOT NULL DEFAULT 0 CHECK (risk_flag BETWEEN 0 AND 255),
+    latency_ms      INT           NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),
+    occurred_at     TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    published_at    TIMESTAMPTZ   NULL,
+    attempts        INT           NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_error      TEXT          NOT NULL DEFAULT ''
+);
+"#;
 
 /// Tạo client ClickHouse dùng tài khoản quản trị để đọc lại và kiểm chứng kết quả.
 fn client_doc() -> Client {

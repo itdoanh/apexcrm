@@ -59,6 +59,10 @@ func phatToken(t *testing.T, secret, subject string, level int, dept string, ttl
 type storeGiaLap struct {
 	mu       sync.Mutex
 	versions map[string]int64
+	// err là lỗi trả về khi đọc bản ghi.
+	//
+	// Dùng để kiểm chứng hành vi fail-open của Gateway khi Valkey lỗi.
+	err error
 }
 
 func newStoreGiaLap() *storeGiaLap {
@@ -68,6 +72,9 @@ func newStoreGiaLap() *storeGiaLap {
 func (s *storeGiaLap) TokenVersion(_ context.Context, userID string) (int64, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.err != nil {
+		return 0, false, s.err
+	}
 	v, ok := s.versions[userID]
 	return v, ok, nil
 }
@@ -134,6 +141,7 @@ func taoTruongDong(t *testing.T, coDiaChi bool) *moiTruongTest {
 		{Prefix: "/api/v1/leads", Service: "leads"},
 		{Prefix: "/api/v1/users", Service: "iam", Portal: domain.PortalAdmin},
 		{Prefix: "/api/v1/auth/google", Service: "iam", Public: true},
+		{Prefix: "/api/v1/ws", Service: "notify", TokenInSubprotocol: true},
 	}, addresses)
 
 	router, err := domain.NewRouter(routes)
@@ -370,6 +378,39 @@ func TestHealthzVaMetrics(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "apex_gateway_http_requests_total") {
 		t.Errorf("/metrics không chứa số đo của Gateway: %s", rec.Body.String())
+	}
+}
+
+// TestTokenKhongNamTrongQueryString la test hoi quy bao ve khong ro ri token
+// qua log cua reverse proxy.
+//
+// Kenh WebSocket truyen token trong header `Sec-WebSocket-Protocol`, khong
+// phai trong query string `?token=`. Ly do: dong yeu cau (va ca query string)
+// bi ghi vao log cua moi tang trung gian, ke ca `error_log` cua Nginx khi
+// upstream loi — `access_log off` khong chan duoc `error_log`. Access token
+// nam trong query string se bi luu tren dia.
+//
+// Test nay kiem tra gateway tu choi token trong query string va chap nhan
+// token trong header.
+func TestTokenKhongNamTrongQueryString(t *testing.T) {
+	env := taoTruongDong(t, false)
+	token := phatToken(t, testSecret, userIDHopLe, 3, "SALES", time.Hour)
+
+	// Token trong query string phai bi tu choi.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/ws/notify?token="+token, nil)
+	rec := httptest.NewRecorder()
+	env.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("token trong query string phải bị từ chối, nhận %d", rec.Code)
+	}
+
+	// Token trong header `Sec-WebSocket-Protocol` phai duoc chap nhan.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/ws/notify", nil)
+	req2.Header.Set("Sec-WebSocket-Protocol", token)
+	rec2 := httptest.NewRecorder()
+	env.handler.ServeHTTP(rec2, req2)
+	if rec2.Code == http.StatusUnauthorized {
+		t.Error("token trong header Sec-WebSocket-Protocol phải được chấp nhận")
 	}
 }
 

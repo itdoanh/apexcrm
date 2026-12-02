@@ -13,5 +13,5 @@ pub mod swrr;
 
 pub use error::DomainError;
 pub use policy::{DistributionPolicy, Level, RoutingMode};
-pub use routing::{OrgNode, ScopedPolicy};
+pub use routing::{Buoc, ChinhSach, ChonDich, DongChay, KetThucDongChay, OrgNode, ScopedPolicy};
 pub use swrr::{MAX_WEIGHT, SwrrState, WeightedTarget};

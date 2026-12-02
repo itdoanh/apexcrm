@@ -129,7 +129,14 @@ func (s *Service) aggregateGroup(ctx context.Context, group DigestGroup, now tim
 		if err != nil {
 			return err
 		}
-		policy = domain.ResolvePolicy(group.EventCode, candidates)
+		var tree *domain.TreePolicyCandidate
+		if group.TreeID > 0 {
+			treeCandidates, err := tx.TreePolicyCandidates(ctx, group.EventCode, group.TreeID)
+			if err == nil && len(treeCandidates) > 0 {
+				tree = &treeCandidates[0]
+			}
+		}
+		policy = domain.ResolvePolicyWithTree(group.EventCode, candidates, tree)
 		return nil
 	})
 	if err != nil {

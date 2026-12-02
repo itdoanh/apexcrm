@@ -32,6 +32,14 @@ const (
 	EventAuditSlaRuleCreated = "crm.sla_rules.created"
 	// EventAuditSlaRuleUpdated là sự kiện Admin sửa luật SLA.
 	EventAuditSlaRuleUpdated = "crm.sla_rules.updated"
+	// EventAuditOrphanHoldTransferred là sự kiện bàn giao data treo của nhân
+	// sự nghỉ việc (thủ công cho một sale, hoặc hàng loạt về kho số).
+	EventAuditOrphanHoldTransferred = "crm.orphan_hold.transferred"
+	// EventAuditHoldEnqueued là sự kiện data được đưa vào hộp thư chờ chia thủ công.
+	EventAuditHoldEnqueued = "crm.lead_hold.enqueued"
+	// EventAuditHoldAssigned là sự kiện quản lý chia data trong hộp thư cho
+	// một người nhận.
+	EventAuditHoldAssigned = "crm.lead_hold.assigned"
 )
 
 // auditActor dựng thông tin người thực hiện cho nhật ký kiểm toán.

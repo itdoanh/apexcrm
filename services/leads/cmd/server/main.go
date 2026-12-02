@@ -19,6 +19,8 @@ import (
 	"github.com/apexfintech/crm/services/leads/internal/platform/db"
 	"github.com/apexfintech/crm/services/leads/internal/platform/kafka"
 	"github.com/apexfintech/crm/services/leads/internal/platform/metrics"
+	// Đặt tên khác `pool` vì biến `pool` trong hàm run đã là pool PostgreSQL.
+	poolgrpc "github.com/apexfintech/crm/services/leads/internal/platform/pool"
 	"github.com/apexfintech/crm/services/leads/internal/platform/relay"
 	"github.com/apexfintech/crm/services/leads/internal/repository"
 	"github.com/apexfintech/crm/services/leads/internal/service"
@@ -103,6 +105,37 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("khởi tạo use case: %w", err)
 	}
+
+	// Consumer nghe sự kiện nhân sự nghỉ việc của IAM.
+	//
+	// Khi nhân sự nghỉ việc, data của họ không bị xoá cũng không bị đẩy ngay về
+	// kho số. Data chuyển sang trạng thái treo ORPHAN_HOLD, vẫn neo tại nhánh
+	// của nhân sự đó, để cấp trên quyết định bàn giao (`yeucau.md` §2.4.4).
+	//
+	// Consumer chạy trong tiến trình của service Lead, không phải tiến trình
+	// riêng, vì nó dùng chung kết nối PostgreSQL với phần CRUD.
+	orphanConsumer, err := kafka.NewConsumer(cfg.KafkaBrokers,
+		func(ctx context.Context, ev *kafka.DeactivationEvent) error {
+			n, err := svc.MarkOrphanHold(ctx, ev.TreeID, ev.UserID, ev.OrgPath)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				logger.Info("đã treo data của nhân sự nghỉ việc",
+					"user_id", ev.UserID, "so_lead", n)
+			}
+			return nil
+		}, logger)
+	if err != nil {
+		return fmt.Errorf("khởi tạo consumer nghỉ việc: %w", err)
+	}
+	defer orphanConsumer.Close()
+	go func() {
+		if err := orphanConsumer.Run(ctx); err != nil {
+			logger.Error("consumer nghỉ việc dừng lỗi", "error", err)
+		}
+	}()
+	logger.Info("consumer nghỉ việc đã sẵn sàng", "topic", kafka.TopicIAMUserDeactivated)
 	// Chèn danh mục trạng thái và luật SLA mặc định.
 	//
 	// `yeucau.md` §3.4.B và §3.4.C yêu cầu danh mục trạng thái và luật SLA phải có
@@ -122,6 +155,54 @@ func run(logger *slog.Logger) error {
 	handler, err := httpapi.NewHandler(svc, verifier, logger)
 	if err != nil {
 		return fmt.Errorf("khởi tạo handler HTTP: %w", err)
+	}
+	// Credential nội bộ cho endpoint quản trị (đọc dữ liệu cây cho System Admin).
+	//
+	// Không bắt buộc: thiếu thì các endpoint nội bộ trả 401, phần còn lại của
+	// dịch vụ vẫn chạy bình thường.
+	if cfg.InternalToken != "" {
+		handler.WithInternalToken(cfg.InternalToken)
+		logger.Info("đã gắn credential nội bộ cho endpoint quản trị")
+	} else {
+		logger.Warn("chưa cấu hình LEADS_INTERNAL_TOKEN, endpoint quản trị nội bộ sẽ không dùng được")
+	}
+
+	// Cầu nối tới động cơ kho số Rust.
+	//
+	// Động cơ kho số là phụ thuộc tuỳ chọn: nếu chưa cấu hình thì service Lead
+	// vẫn phục vụ CRUD lead, trạng thái, SLA và khách hàng bình thường, còn
+	// các endpoint kho số trả lỗi rõ ràng.
+	if cfg.PoolGRPCAddr != "" {
+		poolClient, err := poolgrpc.New(cfg.PoolGRPCAddr, 5*time.Second)
+		if err != nil {
+			return fmt.Errorf("khởi tạo cầu nối động cơ kho số: %w", err)
+		}
+		defer poolClient.Close()
+		handler.WithPool(poolClient)
+		logger.Info("đã gắn cầu nối động cơ kho số", "addr", cfg.PoolGRPCAddr)
+	} else {
+		logger.Warn("chưa cấu hình LEADS_POOL_GRPC_ADDR, các endpoint kho số sẽ không dùng được")
+	}
+
+	// Động cơ tra cứu nhật ký kiểm toán trên ClickHouse.
+	//
+	// Cũng là phụ thuộc tuỳ chọn: nếu chưa cấu hình thì Trình khám phá Nhật ký
+	// trả lỗi rõ ràng, còn phần còn lại của dịch vụ vẫn chạy bình thường.
+	if cfg.ClickHouseURL != "" {
+		auditReader, err := repository.NewAuditReader(
+			cfg.ClickHouseURL,
+			cfg.ClickHouseUser,
+			cfg.ClickHousePassword,
+			cfg.ClickHouseDatabase,
+		)
+		if err != nil {
+			return fmt.Errorf("khởi tạo động cơ tra cứu nhật ký kiểm toán: %w", err)
+		}
+		svc.WithAuditReader(auditReader)
+		logger.Info("đã gắn động cơ tra cứu nhật ký kiểm toán",
+			"url", cfg.ClickHouseURL, "database", cfg.ClickHouseDatabase)
+	} else {
+		logger.Warn("chưa cấu hình AUDIT_CLICKHOUSE_URL, Trình khám phá Nhật ký sẽ không dùng được")
 	}
 
 	srv := &http.Server{

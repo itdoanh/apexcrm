@@ -16,6 +16,7 @@
 
 pub mod claim;
 pub mod grpc;
+pub mod han_muc;
 pub mod kho;
 pub mod lua;
 pub mod store;

@@ -1,0 +1,528 @@
+{
+  "uid": "apex-crm-gateway",
+  "title": "Apex CRM - Tang Edge (Gateway/BFF)",
+  "description": "Quan sat tang edge: luu luong request, do tre, ty le tu choi do xac thuc, va loi chuyen tiep len service phia sau. Doc duoc nhung gi doc duoc o day la hanh vi cua tang edge, khong phai cua tung service nghiep vu.",
+  "tags": ["apex", "crm", "gateway", "edge"],
+  "timezone": "Asia/Ho_Chi_Minh",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "path",
+        "label": "Duong dan",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(apex_gateway_http_requests_total, path)",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "status",
+        "label": "Ma trang thai",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(apex_gateway_http_requests_total, status)",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Luu luong request (req/s)",
+      "description": "So request moi moi giay tinh tren tang edge. Duong dan duoc chuan hoa nen khong co tham so trong nhan.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (path) (rate(apex_gateway_http_requests_total{path=~\"$path\"}[5m]))",
+          "legendFormat": "{{path}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Ty le ma trang thai (%)",
+      "description": "Phan tram request theo ma trang thai. 401/403 la tin hieu canh bao som ve van de phan quyen.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(apex_gateway_http_requests_total{status=~\"2..\"}[5m])) / clamp_min(sum(rate(apex_gateway_http_requests_total[5m])), 0.001) * 100",
+          "legendFormat": "2xx"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(apex_gateway_http_requests_total{status=\"401\"}[5m])) / clamp_min(sum(rate(apex_gateway_http_requests_total[5m])), 0.001) * 100",
+          "legendFormat": "401 khong xac thuc"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(apex_gateway_http_requests_total{status=\"403\"}[5m])) / clamp_min(sum(rate(apex_gateway_http_requests_total[5m])), 0.001) * 100",
+          "legendFormat": "403 khong du quyen"
+        },
+        {
+          "refId": "E",
+          "expr": "sum(rate(apex_gateway_http_requests_total{status=\"429\"}[5m])) / clamp_min(sum(rate(apex_gateway_http_requests_total[5m])), 0.001) * 100",
+          "legendFormat": "429 vuot han muc"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(rate(apex_gateway_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(apex_gateway_http_requests_total[5m])), 0.001) * 100",
+          "legendFormat": "5xx"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Do tre p50 / p95 / p99 (giay)",
+      "description": "Pho gian do tre cua request tai tang edge. Proxy them mot chang, nen nguong SLA nen theo doi p95 va p99.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(apex_gateway_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(apex_gateway_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(apex_gateway_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Quyet dinh xac thuc (ra/sec)",
+      "description": "Ket qua kiem tra token tai tang edge. `revoked` tang la co phien bi thu hoi (nghi viec, dang xuat). `portal_mismatch` la nguoi dung goi sai cong.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(apex_gateway_auth_decisions_total[5m]))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Gioi han tan suat (ra/sec)",
+      "description": "So request bi tu choi vi vuot gioi han tan suat. `rejected` la so request bi chan o tang edge.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (decision) (rate(apex_gateway_rate_limit_decisions_total[5m]))",
+          "legendFormat": "{{decision}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Loi chuyen tiep len upstream (ra/sec)",
+      "description": "Loi khi Gateway khong noi duoc hoan thanh request den service phia sau. `timeout`, `unreachable`, `status` la cac nguyen nhan.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (upstream, reason) (rate(apex_gateway_upstream_errors_total[5m]))",
+          "legendFormat": "{{upstream}} - {{reason}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Request dang xu ly",
+      "description": "So request HTTP dang duoc xu ly tren tang edge.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(apex_gateway_http_requests_in_flight)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Ty le request duoc phep (%)",
+      "description": "Ty le request qua duoc tang edge ma khong bi tu choi. Xuong duoi la dau hieu phan quyen hoac gioi han tan suat dang canh.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(apex_gateway_rate_limit_decisions_total{decision=\"allowed\"}[5m])) / clamp_min(sum(rate(apex_gateway_rate_limit_decisions_total[5m])), 0.001) * 100"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 90
+              },
+              {
+                "color": "green",
+                "value": 99
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "So request 401/403/429 (5 phut)",
+      "description": "Tong so request bi tu choi do khong xac thuc, khong du quyen, hoac vuot han muc tan suat trong 5 phut qua. 429 la dau hieu nguoi dung spam API (vd: gon data kho so).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(apex_gateway_http_requests_total{status=~\"401|403|429\"}[5m]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 20
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Dong outbox cho (Leads)",
+      "description": "So dong outbox chua duoc phat. So tang lien tuc nghia la relay bi ket. Do la cong do phia sau, dung de kiem tra duong chuyen tiep co thoai hay khong.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(apex_leads_outbox_pending)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 100
+              },
+              {
+                "color": "red",
+                "value": 1000
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Ket noi WebSocket dang mo",
+      "description": "So ket noi WebSocket dang mo cua Trung tam Thong bao. Ket noi bi dong hang loat nghia la client vua restart hoac gateway vua reset.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 30
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(apex_notify_websocket_connections)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Thong bao da gui (ra/sec)",
+      "description": "So thong bao da day qua kenh WebSocket. Thay doi dot ngat la dau hieu mat ket noi.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 30
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(apex_notify_notifications_sent_total[5m])",
+          "legendFormat": "thong bao/s"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(apex_notify_digest_rounds_total[5m])",
+          "legendFormat": "vong gom/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

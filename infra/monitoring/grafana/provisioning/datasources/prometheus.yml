@@ -7,6 +7,12 @@ apiVersion: 1
 
 datasources:
   - name: Prometheus
+    # `uid` phai khai bao tuong minh.
+    #
+    # Dashboard trong `dashboards/` tham chieu datasource bang `uid: "prometheus"`.
+    # Neu khai bao `uid`, Grafana sinh mot chuoi ngau nhien, nen moi dashboard
+    # deu hien "No data" du Prometheus co du lieu. Khai bao `uid` la bat buoc.
+    uid: prometheus
     type: prometheus
     access: proxy
     url: http://prometheus:9090

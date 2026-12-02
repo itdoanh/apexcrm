@@ -45,11 +45,30 @@ func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger, hub *wsh
 	mux.Handle("GET /api/v1/notifications/broadcasts/{id}", auth(http.HandlerFunc(h.GetBroadcast)))
 	mux.Handle("DELETE /api/v1/notifications/broadcasts/{id}", auth(http.HandlerFunc(h.DeleteBroadcast)))
 
-	// Kênh WebSocket thời gian thực. Xác thực bằng Bearer token ở query string
-	// vì trình duyệt không cho gửi header tùy biến trong WebSocket.
+	// Kênh WebSocket thời gian thực.
+	//
+	// Route này KHÔNG bọc `auth()`, khác với mọi route khác. Lý do: trình duyệt
+	// không cho gửi header `Authorization` trong yêu cầu WebSocket, nên token
+	// phải đi qua query string `?token=`. Handler `h.WebSocket` tự đọc token
+	// đó và tự xác minh, rồi mới nâng cấp kết nối.
+	//
+	// Nếu bọc `auth()`, middleware luôn trả 401 vì thiếu header Bearer, và
+	// handler bên trong không bao giờ chạy được.
 	if hub != nil {
-		mux.Handle("GET /api/v1/ws/notify", auth(http.HandlerFunc(h.WebSocket(hub))))
+		mux.Handle("GET /api/v1/ws/notify", http.HandlerFunc(h.WebSocket(hub)))
 	}
+
+	// Endpoint nội bộ phục vụ System Admin: cấu hình thông báo theo cây.
+	//
+	// Xác thực bằng credential dùng chung (`X-Internal-Token`), không phải token
+	// nghiệp vụ. Endpoint này không được expose qua Gateway hay Nginx.
+	internalAuth := h.requireInternalAuth
+	mux.Handle("GET /internal/v1/admin/trees/{tree_id}/notification-policies",
+		internalAuth(http.HandlerFunc(h.AdminListTreePolicies)))
+	mux.Handle("PUT /internal/v1/admin/trees/{tree_id}/notification-policies/{admin_id}",
+		internalAuth(http.HandlerFunc(h.AdminSetTreePolicy)))
+	mux.Handle("DELETE /internal/v1/admin/trees/{tree_id}/notification-policies/{id}",
+		internalAuth(http.HandlerFunc(h.AdminDeleteTreePolicy)))
 
 	// Thứ tự lớp bọc (ngoài trong cùng): mã yêu cầu → nhật ký truy cập
 	// → phục hồi panic.

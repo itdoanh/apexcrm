@@ -39,6 +39,9 @@ func scanCustomer(row pgx.Row) (domain.Customer, error) {
 // Mã khách hàng do hàm `customer_code_next` trong DB sinh, nên repository gọi hàm
 // đó thay vì nhận mã từ tầng nghiệp vụ. Cách này đảm bảo mã không trùng kể cả khi
 // nhiều tiến trình cùng tạo khách hàng.
+//
+// `owner_org_path` lưu nhánh của chủ sở hữu tại thời điểm chuyển đổi, dùng để
+// áp dụng BOLA guard khi đọc danh sách khách hàng.
 func (t *txStore) InsertCustomer(ctx context.Context, c domain.Customer) (domain.Customer, error) {
 	query := `
 		INSERT INTO customers (id, tree_id, origin_lead_id, customer_code, full_name,
@@ -46,12 +49,14 @@ func (t *txStore) InsertCustomer(ctx context.Context, c domain.Customer) (domain
 		                       mxv_account_code, cqg_account_code,
 		                       primary_sales_user_id, marketing_owner_id,
 		                       total_course_revenue, total_margin_deposited, total_lots_traded,
-		                       customer_tier, converted_at, created_at, updated_at)
+		                       customer_tier, converted_at, created_at, updated_at,
+		                       owner_org_path)
 		VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, customer_code_next($16::timestamptz), $4, $5,
 		        $6, $7, NULLIF($8, ''), NULLIF($9, ''),
 		        NULLIF($10, '')::uuid, NULLIF($11, '')::uuid,
 		        $12::numeric, $13::numeric, $14::numeric,
-		        $15, $16, $17, $18)
+		        $15, $16, $17, $18,
+		        NULLIF($19, '')::text::ltree)
 		RETURNING ` + customerColumns
 	row := t.tx.QueryRow(ctx, query,
 		c.ID, c.TreeID, c.OriginLeadID, c.FullName,
@@ -60,6 +65,7 @@ func (t *txStore) InsertCustomer(ctx context.Context, c domain.Customer) (domain
 		c.PrimarySalesUserID, c.MarketingOwnerID,
 		c.TotalCourseRevenue, c.TotalMarginDeposited, c.TotalLotsTraded,
 		c.CustomerTier, c.ConvertedAt, c.CreatedAt, c.UpdatedAt,
+		c.OwnerOrgPath,
 	)
 	saved, err := scanCustomer(row)
 	if err != nil {

@@ -15,9 +15,25 @@ import (
 
 // Issuer và audience phải khớp với IAM
 // (services/iam/internal/transport/httpapi/token.go).
+//
+// Hệ thống có hai loại token tách biệt hoàn toàn (Strict Identity Separation,
+// `yeucau.md` §2.1):
+//
+//   - Token tài khoản nghiệp vụ: issuer `apex-iam`, audience `apex-crm-api`.
+//   - Token tài khoản System Admin: issuer `apex-admin-system`, audience
+//     `apex-admin-api`.
+//
+// Gateway xác minh được cả hai, nhưng route của System Admin chỉ nhận token
+// quản trị. Token nghiệp vụ không được gọi route quản trị và ngược lại.
 const (
 	tokenIssuer   = "apex-iam"
 	tokenAudience = "apex-crm-api"
+
+	// adminTokenIssuer là issuer của token System Admin.
+	adminTokenIssuer = "apex-admin-system"
+	// adminTokenAudience là audience của token System Admin.
+	adminTokenAudience = "apex-admin-api"
+
 	// minSecretBytes là độ dài tối thiểu của khóa xác minh.
 	minSecretBytes = 32
 )
@@ -61,10 +77,26 @@ type TokenClaims struct {
 	DepartmentFunction string `json:"department_function"`
 	// TokenVersion là số thứ tự phiên của người dùng.
 	//
-	// Claim này chưa được IAM phát trong Giai đoạn 1, nên mặc định là 0. Khi
-	// IAM phát claim này, Gateway so với giá trị lưu trong Valkey để thu hồi
-	// phiên ngay lập tức (`yeucau.md` §5.4).
+	// IAM phát claim này kèm access token (`services/iam/internal/transport/httpapi/token.go`).
+	// Gateway so sánh với giá trị đang hiệu lực trong Valkey để thu hồi phiên
+	// tức thì khi nhân sự nghỉ việc (`yeucau.md` §5.4).
+	//
+	// Token cũ phát trước khi IAM phát claim này sẽ không có giá trị này, tức là 0.
+	// Vậy vẫn được coi là hợp lệ cho tới khi hết hạn.
 	TokenVersion int64 `json:"token_version,omitempty"`
+	// IsSystemAdmin đánh dấu token thuộc tài khoản System Admin.
+	//
+	// IAM đặt trường này trong token quản trị
+	// (`services/iam/internal/transport/httpapi/admin_token.go`).
+	IsSystemAdmin bool `json:"is_system_admin,omitempty"`
+	// Caps là danh sách mã quyền hiệu lực lúc token được phát.
+	//
+	// IAM tính tập quyền này theo đủ ba tầng (toàn cây, nút tổ chức, tài
+	// khoản) và đã áp dụng cơ chế khoá module trước khi phát token.
+	//
+	// Đây là phương án DỰ PHÒNG khi Gateway không đọc được bản sao quyền trên
+	// Valkey (`gw:caps:<user_id>`).
+	Caps []string `json:"caps,omitempty"`
 }
 
 // Caller là danh tính người gọi đã xác thực, lấy từ token.
@@ -87,19 +119,39 @@ type Caller struct {
 	Portal string
 	// TokenVersion là số thứ tự phiên trong token.
 	TokenVersion int64
+	// Admin là true khi token thuộc tài khoản System Admin.
+	//
+	// Token System Admin có issuer riêng (`apex-admin-system`). Cờ này cho
+	// Gateway biết token đó không thuộc cây tổ chức nghiệp vụ, nên không
+	// được dùng để gọi route của cổng Business.
+	Admin bool
+	// Caps là danh sách mã quyền hiệu lực lúc token được phát.
+	//
+	// Đây là phương án DỰ PHÒNG cho kiểm tra quyền: khi không đọc được bản
+	// sao quyền trên Valkey, Gateway dùng claim này.
+	//
+	// Rỗng nghĩa là token không mang thông tin quyền: Gateway coi như không
+	// xác định được quyền và cho phép request đi tiếp (fail-open), vì chặn
+	// nhầm người dùng hợp lệ tệ hơn là bỏ qua kiểm tra.
+	Caps []string
 }
 
 // ParseCaller xác minh chữ ký, issuer, audience, hạn rồi trả danh tính người gọi.
 //
+// Hàm này chấp nhận cả hai loại token của hệ thống: token nghiệp vụ (issuer
+// `apex-iam`) và token System Admin (issuer `apex-admin-system`). Loại token
+// được đánh dấu trong kết quả trả về, để tầng định tuyến quyết định route
+// nào được gọi.
+//
 // Mọi lỗi đều trả ErrSessionInvalid, không lộ chi tiết kỹ thuật ra ngoài.
 func (tv *TokenVerifier) ParseCaller(raw string) (Caller, error) {
 	var claims TokenClaims
+	// Xác minh chữ ký trước, không ràng buộc issuer. Sau đó kiểm tra issuer
+	// và audience theo từng loại token, vì hai loại có audience khác nhau.
 	_, err := jwt.ParseWithClaims(raw, &claims, func(*jwt.Token) (any, error) {
 		return tv.secret, nil
 	},
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-		jwt.WithIssuer(tokenIssuer),
-		jwt.WithAudience(tokenAudience),
 		jwt.WithIssuedAt(),
 		jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(tv.clock),
@@ -110,15 +162,50 @@ func (tv *TokenVerifier) ParseCaller(raw string) (Caller, error) {
 	if !isUUID(claims.Subject) {
 		return Caller{}, fmt.Errorf("token thiếu user_id hợp lệ: %w", ErrSessionInvalid)
 	}
-	return Caller{
-		UserID:             claims.Subject,
-		TreeID:             claims.TreeID,
-		OrgPath:            claims.OrgPath,
-		Level:              claims.Level,
-		DepartmentFunction: claims.DepartmentFunction,
-		Portal:             PortalFor(claims.Level, claims.DepartmentFunction),
-		TokenVersion:       claims.TokenVersion,
-	}, nil
+
+	switch claims.Issuer {
+	case tokenIssuer:
+		if !containsAudience(claims.Audience, tokenAudience) {
+			return Caller{}, fmt.Errorf("token sai audience: %w", ErrSessionInvalid)
+		}
+		return Caller{
+			UserID:             claims.Subject,
+			TreeID:             claims.TreeID,
+			OrgPath:            claims.OrgPath,
+			Level:              claims.Level,
+			DepartmentFunction: claims.DepartmentFunction,
+			Portal:             PortalFor(claims.Level, claims.DepartmentFunction),
+			TokenVersion:       claims.TokenVersion,
+			Caps:               claims.Caps,
+		}, nil
+	case adminTokenIssuer:
+		if !containsAudience(claims.Audience, adminTokenAudience) {
+			return Caller{}, fmt.Errorf("token sai audience: %w", ErrSessionInvalid)
+		}
+		if !claims.IsSystemAdmin {
+			return Caller{}, fmt.Errorf("token không phải của System Admin: %w", ErrSessionInvalid)
+		}
+		// Token System Admin không thuộc cây tổ chức nghiệp vụ: không có
+		// tree, không có cấp bậc, không có bộ phận. Vì vậy nó không được
+		// dùng để gọi route của cổng Business.
+		return Caller{
+			UserID:       claims.Subject,
+			Admin:        true,
+			TokenVersion: claims.TokenVersion,
+		}, nil
+	default:
+		return Caller{}, fmt.Errorf("token sai issuer: %w", ErrSessionInvalid)
+	}
+}
+
+// containsAudience kiểm tra audience của token có chứa giá trị yêu cầu.
+func containsAudience(audience []string, want string) bool {
+	for _, a := range audience {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }
 
 // PortalFor xác định cổng của người dùng theo cấp bậc và bộ phận.
@@ -152,6 +239,41 @@ func bearerToken(r *http.Request) (string, bool) {
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
 	return token, token != ""
+}
+
+// queryToken lấy token từ query string `?token=`.
+//
+// Chỉ dùng cho client không phải trình duyệt (script kiểm chứng, client
+// di động). Client web dùng header `Sec-WebSocket-Protocol` vì query string
+// bị ghi vào log của các tầng trung gian.
+func queryToken(r *http.Request) (string, bool) {
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	return token, token != ""
+}
+
+// subprotocolToken lấy token từ header `Sec-WebSocket-Protocol`.
+//
+// Header này là một danh sách các subprotocol do client yêu cầu, phân tách
+// bằng dấu phẩy (RFC 6455 §4.1). Hệ thống dùng đúng một giá trị: chính là
+// access token.
+//
+// Vì sao an toàn hơn query string: header không nằm trong dòng yêu cầu, nên
+// không bị ghi vào access log hay error log của reverse proxy. Xem
+// `domain.Route.TokenInSubprotocol` để hiểu đầy đủ lý do.
+func subprotocolToken(r *http.Request) (string, bool) {
+	token := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Protocol"))
+	return token, token != ""
+}
+
+// requestToken lấy token xác thực từ request, theo quy tắc của route.
+//
+// Route `TokenInSubprotocol` đọc token từ header `Sec-WebSocket-Protocol`
+// (WebSocket); các route còn lại đọc từ header `Authorization`.
+func requestToken(r *http.Request, route domain.Route) (string, bool) {
+	if route.TokenInSubprotocol {
+		return subprotocolToken(r)
+	}
+	return bearerToken(r)
 }
 
 // isUUID kiểm tra chuỗi có phải UUID hợp lệ hay không.

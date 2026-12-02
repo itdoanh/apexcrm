@@ -103,6 +103,26 @@ type unreadCountsDTO struct {
 	System  int `json:"system"`
 	Company int `json:"company"`
 	HRSLA   int `json:"hr_sla"`
+	// Groups mô tả các nhóm danh mục và mã danh mục chuẩn thuộc mỗi nhóm.
+	//
+	// Bộ đếm gom theo 5 nhóm, còn danh mục chuẩn có 7 mã. Giao diện cần biết
+	// nhóm nào gồm những mã nào để lọc chính xác — nếu chỉ gửi khoá nhóm thì
+	// giao diện phải tự đoán, và mỗi bên một cách thì lệch nhau.
+	//
+	// Trường này là nguồn sự thật duy nhất: frontend đọc để lọc, không hard-code.
+	Groups []notificationGroupDTO `json:"groups"`
+}
+
+// notificationGroupDTO mô tả một nhóm danh mục thông báo.
+type notificationGroupDTO struct {
+	// Key là khoá nhóm, trùng với khoá trong bộ đếm (ví dụ `data`).
+	Key string `json:"key"`
+	// Label là tên hiển thị tiếng Việt có dấu.
+	Label string `json:"label"`
+	// Count là số thông báo chưa đọc trong nhóm.
+	Count int `json:"count"`
+	// Categories là các mã danh mục chuẩn thuộc nhóm.
+	Categories []string `json:"categories"`
 }
 
 // channelDTO là dạng trả về của bộ kênh giao.

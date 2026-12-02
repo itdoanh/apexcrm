@@ -58,20 +58,22 @@ type StatusView struct {
 	CounterLabel string `json:"counter_label"`
 }
 
-// ListStatuses trả về danh mục trạng thái.
+// ListStatuses trả về danh mục trạng thái của cây tổ chức của người gọi.
 //
-// Danh mục trạng thái là dữ liệu dùng chung toàn hệ thống (Admin quản lý từ giao
-// diện toàn quyền), nên mọi người dùng đã xác thực đều đọc được. `includeInactive`
-// quyết định có trả cả trạng thái đã ẩn hay không; trạng thái ẩn chỉ dùng cho việc
-// tra cứu lịch sử.
+// Mỗi cây có bộ trạng thái riêng (migration 0015), nên danh mục đọc ra luôn
+// thuộc cây của người gọi. `includeInactive` quyết định có trả cả trạng thái đã
+// ẩn hay không; trạng thái ẩn chỉ dùng cho việc tra cứu lịch sử.
 func (s *Service) ListStatuses(ctx context.Context, actor domain.Actor, includeInactive bool) ([]StatusView, error) {
 	if err := actor.Authorize(); err != nil {
+		return nil, err
+	}
+	if err := requireCapability(actor, domain.CapabilityStatusRead); err != nil {
 		return nil, err
 	}
 	var statuses []domain.Status
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
 		var e error
-		statuses, e = tx.ListStatuses(ctx, includeInactive)
+		statuses, e = tx.ListStatuses(ctx, actor.TreeID, includeInactive)
 		return e
 	})
 	if err != nil {
@@ -92,10 +94,24 @@ func (s *Service) CreateStatus(ctx context.Context, actor domain.Actor, in Statu
 	if err := actor.Authorize(); err != nil {
 		return StatusView{}, err
 	}
+	if err := requireCapability(actor, domain.CapabilitySLAConfigure); err != nil {
+		return StatusView{}, err
+	}
 	if actor.IsStaff() {
 		return StatusView{}, fmt.Errorf("nhân viên cấp 6 không được tạo trạng thái: %w", domain.ErrForbidden)
 	}
+	return s.createStatus(ctx, actor, in)
+}
+
+// createStatus tạo trạng thái mới trong danh mục.
+//
+// Tách riêng khỏi `CreateStatus` để tầng quản trị dùng lại được: khác biệt giữa
+// hai đường là kiểm tra "nhân viên cấp 6" và kiểm tra quyền theo actor, còn toàn
+// bộ ràng buộc nghiệp vụ về mã trạng thái, tên, nhóm và cấu hình bộ đếm thì
+// giống nhau.
+func (s *Service) createStatus(ctx context.Context, actor domain.Actor, in StatusInput) (StatusView, error) {
 	st := domain.Status{
+		TreeID:             actor.TreeID,
 		DisplayOrder:       0,
 		DisplayColor:       "neutral",
 		Group:              domain.StatusGroupContactAttempt,
@@ -182,9 +198,20 @@ func (s *Service) UpdateStatus(ctx context.Context, actor domain.Actor, code str
 	if err := actor.Authorize(); err != nil {
 		return StatusView{}, err
 	}
+	if err := requireCapability(actor, domain.CapabilitySLAConfigure); err != nil {
+		return StatusView{}, err
+	}
 	if actor.IsStaff() {
 		return StatusView{}, fmt.Errorf("nhân viên cấp 6 không được sửa trạng thái: %w", domain.ErrForbidden)
 	}
+	return s.updateStatus(ctx, actor, code, in)
+}
+
+// updateStatus sửa một trạng thái theo mã.
+//
+// Tách riêng khỏi `UpdateStatus` để tầng quản trị dùng lại được. Toàn bộ ràng
+// buộc nghiệp vụ về mã trạng thái, tên, nhóm và cấu hình bộ đếm nằm ở đây.
+func (s *Service) updateStatus(ctx context.Context, actor domain.Actor, code string, in StatusInput) (StatusView, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return StatusView{}, fmt.Errorf("mã trạng thái không được để trống: %w", domain.ErrInvalidInput)
@@ -192,7 +219,7 @@ func (s *Service) UpdateStatus(ctx context.Context, actor domain.Actor, code str
 	now := s.now()
 	var updated domain.Status
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
-		st, err := tx.GetStatusByCode(ctx, code, true)
+		st, err := tx.GetStatusByCode(ctx, actor.TreeID, code, true)
 		if err != nil {
 			return err
 		}
@@ -287,7 +314,7 @@ func (s *Service) ChangeStatus(ctx context.Context, actor domain.Actor, id strin
 		if !actor.CanAccess(lead) {
 			return fmt.Errorf("lead không thuộc phạmvi: %w", domain.ErrNotFound)
 		}
-		status, err := tx.GetStatusByCode(ctx, statusCode, false)
+		status, err := tx.GetStatusByCode(ctx, actor.TreeID, statusCode, false)
 		if err != nil {
 			return err
 		}
@@ -395,7 +422,7 @@ func (s *Service) GetStatus(ctx context.Context, actor domain.Actor, code string
 	var st domain.Status
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
 		var e error
-		st, e = tx.GetStatusByCode(ctx, code, false)
+		st, e = tx.GetStatusByCode(ctx, actor.TreeID, code, false)
 		return e
 	})
 	if err != nil {
@@ -443,10 +470,13 @@ func statusView(st domain.Status, counterStep int) StatusView {
 	}
 }
 
-// SeedDefaultStatuses chèn danh mục trạng thái mặc định nếu bảng còn trống.
+// SeedDefaultStatuses chèn danh mục trạng thái mặc định vào cây của người gọi.
 //
 // Danh mục mặc định lấy từ `yeucau.md` §3.4.B. Hàm chạy khi khởi động dịch vụ và
 // không ghi đè trạng thái đã có, nên Admin tùy chỉnh vẫn được giữ nguyên.
+//
+// Khi khởi động, người gọi là `SystemActor()` nên danh mục được chèn vào cây mẫu
+// (cây 0). Mỗi cây thật nhận bản sao qua `SyncTreeCatalog`.
 func (s *Service) SeedDefaultStatuses(ctx context.Context, actor domain.Actor) (int, error) {
 	if err := actor.Authorize(); err != nil {
 		return 0, err
@@ -455,7 +485,8 @@ func (s *Service) SeedDefaultStatuses(ctx context.Context, actor domain.Actor) (
 	created := 0
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
 		for _, st := range defaultStatuses(actor.UserID, now) {
-			existing, err := tx.GetStatusByCode(ctx, st.Code, false)
+			st.TreeID = actor.TreeID
+			existing, err := tx.GetStatusByCode(ctx, actor.TreeID, st.Code, false)
 			if err == nil && existing.ID != 0 {
 				continue
 			}
@@ -497,7 +528,8 @@ func (s *Service) SeedDefaultSlaRules(ctx context.Context, actor domain.Actor) (
 	created := 0
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
 		for _, rule := range defaultSlaRules(actor.UserID, now) {
-			existing, err := tx.ListSlaRules(ctx, rule.StatusCode, true)
+			rule.TreeID = actor.TreeID
+			existing, err := tx.ListSlaRules(ctx, actor.TreeID, rule.StatusCode, true)
 			if err != nil {
 				return err
 			}
@@ -567,11 +599,28 @@ func defaultStatuses(adminID string, now time.Time) []domain.Status {
 		{Code: "KHONG_NGHE_MAY", Name: "Không nghe máy", Group: domain.StatusGroupContactAttempt, DisplayOrder: 40, DisplayColor: "danger", IsCounterStatus: true, MaxCounter: &maxCounter, MinIntervalMinutes: minInterval, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 		{Code: "KHONG_QUAN_TAM", Name: "Không quan tâm", Group: domain.StatusGroupQualification, DisplayOrder: 50, DisplayColor: "neutral", IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 		{Code: "SO_SAI", Name: "Số sai", Group: domain.StatusGroupQualification, DisplayOrder: 60, DisplayColor: "neutral", IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
-		{Code: "DA_DANG_KY_BMDTHH", Name: "Đã đăng ký BMDTHH", Group: domain.StatusGroupQualification, DisplayOrder: 70, DisplayColor: "success", IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
+		// Trạng thái data đang nằm trong hộp thư chờ chia thủ công.
+		//
+		// `docs/03-data-distribution-engine.md` §3.3: khi chính sách phân bổ
+		// của một nút ở chế độ `MANUAL`, data dừng lại hộp thư đến của cấp đó và
+		// chờ quản lý chọn người nhận. Trạng thái này cho giao diện biết data
+		// đang chờ ai, đồng thời ngăn data đó bị tính như đang được chăm sóc.
+		//
+		// Thứ tự hiển thị đặt giữa "Mới tiếp nhận" và "Đang liên hệ": data
+		// mới đến nhưng chưa có người nhận.
+		{Code: domain.StatusPendingManualDistribution, Name: "Chờ chia thủ công", Group: domain.StatusGroupContactAttempt, DisplayOrder: 15, DisplayColor: "warning", IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now}, {Code: "DA_DANG_KY_BMDTHH", Name: "Đã đăng ký BMDTHH", Group: domain.StatusGroupQualification, DisplayOrder: 70, DisplayColor: "success", IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 		{Code: "DA_HOC_BMDTHH", Name: "Đã học BMDTHH", Group: domain.StatusGroupQualification, DisplayOrder: 80, DisplayColor: "success", IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 		{Code: "DA_COC_KHOA_CHUYEN_SAU", Name: "Đã cọc khóa học chuyên sâu", Group: domain.StatusGroupConversion, DisplayOrder: 90, DisplayColor: "success", IsConversionStatus: true, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 		{Code: "DA_MUA_KHOA_CHUYEN_SAU", Name: "Đã mua khóa học chuyên sâu", Group: domain.StatusGroupConversion, DisplayOrder: 100, DisplayColor: "success", IsConversionStatus: true, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 		{Code: "DA_NAP_TIEN", Name: "Đã nạp tiền", Group: domain.StatusGroupConversion, DisplayOrder: 110, DisplayColor: "success", IsConversionStatus: true, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 		{Code: "DANG_GIAO_DICH", Name: "Đang giao dịch", Group: domain.StatusGroupConversion, DisplayOrder: 120, DisplayColor: "warning", IsConversionStatus: true, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
+		// Trạng thái cuối của lead đã chuyển đổi thành khách hàng.
+		//
+		// Lead chuyển đổi rời khỏi Danh sách Data thô và sang Danh sách Khách
+		// hàng (`yeucau.md` §3.4.D), nên phải có mã trạng thái riêng. Mã này
+		// thuộc nhóm CONVERSION vì nó là trạng thái đã đạt được điều kiện tài
+		// chính. Cần có trong danh mục để giao diện hiện tên và màu thay vì mã
+		// thô, và để phễu chuyển đổi không rơi mất bước này.
+		{Code: StatusConverted, Name: "Đã chuyển đổi khách hàng", Group: domain.StatusGroupConversion, DisplayOrder: 200, DisplayColor: "success", IsConversionStatus: true, IsActive: true, CreatedByAdminID: adminID, CreatedAt: now, UpdatedAt: now},
 	}
 }

@@ -34,6 +34,12 @@ type Config struct {
 	ValkeyDB int
 	// BadgeTTL là thời gian sống của bộ đếm chưa đọc trong cache.
 	BadgeTTL time.Duration
+	// InternalToken là credential dùng chung giữa IAM và service Thông báo, dùng
+	// để xác thực các endpoint quản trị nội bộ.
+	//
+	// Rỗng nghĩa là các endpoint nội bộ trả 401 cho mọi request: không cấu hình
+	// credential thì không có đường nào vào được tầng quản trị.
+	InternalToken string
 }
 
 // Load đọc cấu hình qua hàm lookup (thường là os.Getenv).
@@ -47,6 +53,7 @@ func Load(lookup func(string) string) (Config, error) {
 		KafkaBrokers:   strings.TrimSpace(lookup("NOTIFY_KAFKA_BROKERS")),
 		ValkeyPassword: lookup("NOTIFY_VALKEY_PASSWORD"),
 		BadgeTTL:       defaultBadgeTTL,
+		InternalToken:  strings.TrimSpace(lookup("NOTIFY_INTERNAL_TOKEN")),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("thiếu biến môi trường NOTIFY_DATABASE_URL")

@@ -44,6 +44,12 @@ type Customer struct {
 	MXVAccountCode     string
 	CQGAccountCode     string
 	PrimarySalesUserID string
+	// OwnerOrgPath là nhánh ltree của chủ sở hữu tại thời điểm chuyển đổi.
+	//
+	// Dùng để áp dụng BOLA guard khi đọc danh sách khách hàng: cấp quản lý
+	// chỉ thấy khách hàng có nhánh nằm trong nhánh của mình. Rỗng khi khách
+	// hàng đến từ nguồn khác, không gắn với một nút nào.
+	OwnerOrgPath string
 	// MarketingOwnerID là người marketing giới thiệu, dùng cho hoa hồng nguồn 2
 	// và nguồn 3.
 	MarketingOwnerID     string

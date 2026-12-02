@@ -93,6 +93,9 @@ func (s *Service) ConvertLead(ctx context.Context, actor domain.Actor, id string
 	if err := actor.Authorize(); err != nil {
 		return ConvertLeadView{}, err
 	}
+	if err := requireCapability(actor, domain.CapabilityCustomerConvert); err != nil {
+		return ConvertLeadView{}, err
+	}
 	if err := domain.ValidateID(id); err != nil {
 		return ConvertLeadView{}, err
 	}
@@ -157,6 +160,7 @@ func (s *Service) ConvertLead(ctx context.Context, actor domain.Actor, id string
 				MXVAccountCode:       strings.TrimSpace(in.MXVAccountCode),
 				CQGAccountCode:       strings.TrimSpace(in.CQGAccountCode),
 				PrimarySalesUserID:   lead.OwnerUserID,
+				OwnerOrgPath:         lead.OwnerOrgPath,
 				MarketingOwnerID:     marketingOwner,
 				TotalCourseRevenue:   "0",
 				TotalMarginDeposited: "0",

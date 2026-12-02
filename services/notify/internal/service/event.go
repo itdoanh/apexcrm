@@ -22,8 +22,17 @@ type SourceEvent struct {
 	RecipientUserID string
 	// OrgPath là đường dẫn tổ chức của người nhận, dùng để phân giải chính sách tầng 2.
 	OrgPath string
+	// TreeID là cây tổ chức của người nhận, dùng để phân giải chính sách tầng cây.
+	//
+	// Giá trị 0 nghĩa là không xác định được cây: khi đó tầng cấu hình theo cây
+	// không áp dụng, và chính sách phân giải như cũ.
+	TreeID int64
 	// Data là dữ liệu chi tiết của sự kiện.
 	Data map[string]any
+	// ActionURL là đường dẫn hành động do nguồn sự kiện chỉ định.
+	//
+	// Rỗng thì dùng đường dẫn mặc định theo mã sự kiện.
+	ActionURL string
 }
 
 // HandleSourceEvent xử lý một sự kiện nguồn theo chế độ giao hiệu lực.
@@ -49,7 +58,7 @@ func (s *Service) HandleSourceEvent(ctx context.Context, ev SourceEvent) (bool, 
 		if err != nil {
 			return err
 		}
-		policy = domain.ResolvePolicy(ev.EventCode, candidates)
+		policy = domain.ResolvePolicyWithTree(ev.EventCode, candidates, s.treeCandidate(ctx, tx, ev))
 		return nil
 	})
 	if err != nil {
@@ -73,11 +82,28 @@ func (s *Service) HandleSourceEvent(ctx context.Context, ev SourceEvent) (bool, 
 	return false, nil
 }
 
+// treeCandidate đọc dòng chính sách cấp cây áp dụng cho sự kiện.
+//
+// Trả về nil khi không xác định được cây, hoặc cây đó chưa có cấu hình. Khi đó
+// chính sách phân giải y hệt trước khi có tầng cây.
+func (s *Service) treeCandidate(ctx context.Context, tx Tx, ev SourceEvent) *domain.TreePolicyCandidate {
+	if ev.TreeID <= 0 {
+		return nil
+	}
+	candidates, err := tx.TreePolicyCandidates(ctx, ev.EventCode, ev.TreeID)
+	if err != nil || len(candidates) == 0 {
+		// Lỗi đọc cấu hình cây không được làm hỏng việc giao thông báo: thông báo
+		// vẫn được giao theo các tầng còn lại.
+		return nil
+	}
+	return &candidates[0]
+}
+
 // deliverRealtime ghi thông báo tức thời, phát sự kiện outbox và đẩy WebSocket.
 func (s *Service) deliverRealtime(ctx context.Context, ev SourceEvent, policy domain.EffectivePolicy, now time.Time) error {
 	title, summary := domain.RealtimeContent(ev.EventCode, ev.Data)
 	payload := map[string]any{
-		"action_url":        domain.ActionURLForEvent(ev.EventCode),
+		"action_url":        domain.ResolveActionURL(ev.EventCode, ev.ActionURL),
 		"batch_count":       1,
 		"individual_events": 1,
 		"event_data":        ev.Data,
@@ -137,7 +163,7 @@ func (s *Service) deliverRealtime(ctx context.Context, ev SourceEvent, policy do
 // trùng nội dung.
 func (s *Service) bufferDigestEvent(ctx context.Context, ev SourceEvent, now time.Time) error {
 	return s.repo.WithTx(ctx, func(tx Tx) error {
-		return tx.InsertDigestEvent(ctx, ev.EventCode, ev.RecipientUserID, ev.OrgPath, ev.Data, now)
+		return tx.InsertDigestEvent(ctx, ev.EventCode, ev.RecipientUserID, ev.OrgPath, ev.TreeID, ev.Data, now)
 	})
 }
 

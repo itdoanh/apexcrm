@@ -97,6 +97,64 @@ func (s *Service) CreateWebhookSource(ctx context.Context, actor domain.Actor, i
 	return WebhookSourceView{ID: id, Name: name, WebhookToken: token, WebhookSecret: secret}, nil
 }
 
+// LeadSourceView là nguồn data trả về cho người gọi.
+//
+// Không trả `webhook_token` và `webhook_secret`: token/secret là thông tin bí
+// mật của đường nạp liệu, chỉ chủ nguồn mới cần, và secret thô chỉ hiển thị
+// đúng một lần lúc tạo.
+type LeadSourceView struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	SourceType   string `json:"source_type"`
+	OwnerUserID  string `json:"owner_user_id"`
+	OwnerOrgPath string `json:"owner_org_path"`
+	IsActive     bool   `json:"is_active"`
+}
+
+// ListLeadSources đọc danh sách nguồn data mà người gọi được thấy.
+//
+// Cấp 1 thấy toàn bộ cây. Cấp 2 đến 5 chỉ thấy nguồn trong nhánh của mình.
+func (s *Service) ListLeadSources(ctx context.Context, actor domain.Actor) ([]LeadSourceView, error) {
+	if err := actor.Authorize(); err != nil {
+		return nil, err
+	}
+	// Nhân viên cấp 6 không quản lý nguồn, không cần xem danh sách.
+	if actor.IsStaff() {
+		return nil, fmt.Errorf("nhân viên cấp 6 không được xem danh sách nguồn data: %w", domain.ErrForbidden)
+	}
+
+	ownerOrgPath := ""
+	if actor.Level > 1 {
+		ownerOrgPath = actor.OrgPath
+	}
+
+	var raw []domain.LeadSource
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		list, err := tx.ListLeadSources(ctx, actor.TreeID, ownerOrgPath)
+		if err != nil {
+			return err
+		}
+		raw = list
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("đọc danh sách nguồn data: %w", err)
+	}
+
+	out := make([]LeadSourceView, 0, len(raw))
+	for _, src := range raw {
+		out = append(out, LeadSourceView{
+			ID:           src.ID,
+			Name:         src.Name,
+			SourceType:   src.SourceType,
+			OwnerUserID:  src.OwnerUserID,
+			OwnerOrgPath: src.OwnerOrgPath,
+			IsActive:     src.IsActive,
+		})
+	}
+	return out, nil
+}
+
 // ImportFile nhập một lô từ file đã parse. Mọi dòng được xử lý trong cùng transaction với lô.
 func (s *Service) ImportFile(ctx context.Context, actor domain.Actor, in ImportInput) (ImportReport, error) {
 	if err := actor.Authorize(); err != nil {

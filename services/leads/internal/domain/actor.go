@@ -13,6 +13,18 @@ const (
 	levelMin = 1
 	// DepartmentHR là phòng Nhân sự, bị chặn hoàn toàn khỏi dữ liệu Lead.
 	DepartmentHR = "HR"
+	// TreeCatalogTemplateID là cây mẫu chứa bộ trạng thái và luật SLA mặc định.
+	//
+	// Từ migration 0015, mỗi cây tổ chức có bộ trạng thái và luật SLA riêng. Cây 0
+	// là **bộ mẫu** của hệ thống: nơi lưu danh mục mặc định, và nơi sinh bản sao
+	// cho mỗi cây mới. Nó không phải một công ty thật.
+	TreeCatalogTemplateID int64 = 0
+	// SystemUserID là mã người dùng hệ thống dùng cho thao tác tự động lúc khởi
+	// động dịch vụ (chèn danh mục trạng thái và luật SLA mặc định).
+	//
+	// Người dùng hệ thống là ngoại lệ DUY NHẤT được phép trỏ tới cây mẫu. Mọi
+	// tài khoản thật đều phải thuộc một cây tổ chức có `TreeID > 0`.
+	SystemUserID = "00000000-0000-4000-8000-000000000001"
 )
 
 var (
@@ -33,15 +45,45 @@ type Actor struct {
 	OrgPath            string
 	Level              int
 	DepartmentFunction string
+	// Email là email đăng nhập, lấy từ claim `email` của access token.
+	//
+	// Dùng để ghi nhật ký kiểm toán tầng 1: người đọc nhật ký cần thấy được
+	// tài khoản đã gọi API mà không phải tra cứu bảng nhân sự.
+	Email string
+	// Capabilities là tập quyền hiệu lực của người gọi, lấy từ claim `caps`
+	// của access token do IAM phát hành.
+	//
+	// Danh sách này đã được IAM lọc theo đủ ba tầng (toàn cây, nút tổ chức,
+	// tài khoản) và đã áp dụng cơ chế khoá module. Service dùng nó để chặn
+	// ở tầng service, không chỉ ở tầng edge.
+	//
+	// Rỗng nghĩa là token không mang claim `caps` (token cũ hoặc token do
+	// dịch vụ khác phát hành). Khi đó service chỉ dựa vào quy tắc cấp bậc
+	// và bộ phận trong `Authorize`, không chặn thêm.
+	Capabilities map[string]bool
+}
+
+// IsSystemActor cho biết người gọi là người dùng hệ thống cho thao tác tự động.
+//
+// Người dùng hệ thống là ngoại lệ DUY NHẤT được phép dùng cây mẫu (cây 0).
+// Mọi tài khoản thật đều phải thuộc một cây tổ chức có `TreeID > 0`.
+func IsSystemActor(a Actor) bool {
+	return a.UserID == SystemUserID
 }
 
 // Authorize kiểm tra người gọi có được phép dùng module Lead không.
 // Phòng HR và cấp bậc ngoài 1 đến 6 bị từ chối.
+//
+// Ngoại lệ: người dùng hệ thống được phép trỏ tới cây mẫu (cây 0) vì các
+// thao tác tự động lúc khởi động nhắm vào bộ danh mục mẫu, không nhắm vào một
+// công ty cụ thể.
 func (a Actor) Authorize() error {
 	switch {
 	case !IsUUID(a.UserID):
 		return fmt.Errorf("mã người dùng không hợp lệ: %w", ErrForbidden)
-	case a.TreeID <= 0:
+	case a.TreeID < 0:
+		return fmt.Errorf("người dùng không thuộc cây tổ chức nào: %w", ErrForbidden)
+	case a.TreeID == TreeCatalogTemplateID && !IsSystemActor(a):
 		return fmt.Errorf("người dùng không thuộc cây tổ chức nào: %w", ErrForbidden)
 	case !ltreePathPattern.MatchString(a.OrgPath):
 		return fmt.Errorf("nhánh tổ chức không hợp lệ: %w", ErrForbidden)
@@ -70,3 +112,27 @@ func (a Actor) CanAccess(l Lead) bool {
 	}
 	return l.OwnerOrgPath == a.OrgPath || strings.HasPrefix(l.OwnerOrgPath, a.OrgPath+".")
 }
+
+// CanInspectAudit cho biết người gọi có quyền tra cứu nhật ký kiểm toán hay không.
+//
+// Theo `docs/07` §7.7 mục 2, Trình khám phá Nhật ký dành cho CEO, HR và bộ phận
+// Vận hành. Quyền này độc lập với BOLA guard của lead: nhật ký là dữ liệu hệ
+// thống, không phải dữ liệu thuộc một nhánh cây.
+//
+// Phải gọi Authorize trước.
+func (a Actor) CanInspectAudit() bool {
+	switch {
+	case a.Level == levelMin:
+		// CEO.
+		return true
+	case a.DepartmentFunction == DepartmentHR:
+		return true
+	case a.DepartmentFunction == DepartmentOperations:
+		return true
+	default:
+		return false
+	}
+}
+
+// DepartmentOperations là bộ phận Vận hành, được quyền tra cứu nhật ký kiểm toán.
+const DepartmentOperations = "OPERATIONS"

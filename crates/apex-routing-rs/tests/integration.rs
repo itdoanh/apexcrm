@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apex_domain_rs::{DomainError, Level};
+use apex_domain_rs::{Buoc, DomainError, KetThucDongChay, Level};
 use apex_routing_rs::phan_bo::{KetQuaPhanBo, phan_bo_lead};
 use apex_routing_rs::{Actor, Decision, Error, route};
 use redis::aio::MultiplexedConnection;
@@ -29,6 +29,12 @@ const LEADS_SCHEMA_0002: &str =
     include_str!("../../../services/leads/migrations/0002_import_webhook.sql");
 const LEADS_SCHEMA_0003: &str =
     include_str!("../../../services/leads/migrations/0003_lead_source.sql");
+const LEADS_SCHEMA_0004: &str =
+    include_str!("../../../services/leads/migrations/0004_pool.sql");
+const LEADS_SCHEMA_0006: &str =
+    include_str!("../../../services/leads/migrations/0006_status_dong.sql");
+const LEADS_SCHEMA_0014: &str =
+    include_str!("../../../services/leads/migrations/0014_lead_holds.sql");
 const ROUTING_SCHEMA: &str = include_str!("../migrations/0001_distribution_policies.sql");
 const ROUTING_BLOCKS: &str = include_str!("../migrations/0002_distribution_node_blocks.sql");
 
@@ -152,6 +158,9 @@ async fn ap_dung_schema_leads_mot_lan(pool: &PgPool) {
         ("leads", "leads", LEADS_SCHEMA),
         ("lead_sources", "lead_sources", LEADS_SCHEMA_0002),
         ("leads.source_id", "leads.source_id", LEADS_SCHEMA_0003),
+        ("leads.status_version", "leads.status_version", LEADS_SCHEMA_0004),
+        ("lead_activities", "lead_activities", LEADS_SCHEMA_0006),
+        ("lead_holds", "lead_holds", LEADS_SCHEMA_0014),
     ] {
         let da_co: bool = sqlx::query_scalar(
             "SELECT CASE WHEN $1 LIKE '%.%'
@@ -306,10 +315,10 @@ async fn round_robin_chia_deu_qua_cac_truong_nhom() {
 
     let mut dem = std::collections::HashMap::new();
     for _ in 0..9 {
-        let quyet = route(&pool, &mut valkey, actor_gd(&cay), nguon)
+        let dong_chay = route(&pool, &mut valkey, actor_gd(&cay), nguon)
             .await
             .expect("phân bổ thành công");
-        match quyet {
+        match Decision::from(&dong_chay) {
             Decision::Assign { node_id } => *dem.entry(node_id).or_insert(0) += 1,
             other => panic!("kỳ vọng Assign, nhận {other:?}"),
         }
@@ -351,10 +360,10 @@ async fn trong_so_1_2_3_dung_ti_le_tren_du_lieu_that() {
 
     let mut dem = [0u32; 3];
     for _ in 0..60 {
-        let Decision::Assign { node_id } = route(&pool, &mut valkey, actor_gd(&cay), nguon)
+        let dong_chay = route(&pool, &mut valkey, actor_gd(&cay), nguon)
             .await
-            .expect("phân bổ thành công")
-        else {
+            .expect("phân bổ thành công");
+        let Decision::Assign { node_id } = Decision::from(&dong_chay) else {
             panic!("kỳ vọng Assign");
         };
         let vi_tri = cay
@@ -426,10 +435,10 @@ async fn nut_bi_chan_nhan_bi_loai_khoi_dich() {
         .expect("chặn nút");
 
     for _ in 0..6 {
-        let Decision::Assign { node_id } = route(&pool, &mut valkey, actor_gd(&cay), nguon)
+        let dong_chay = route(&pool, &mut valkey, actor_gd(&cay), nguon)
             .await
-            .expect("phân bổ thành công")
-        else {
+            .expect("phân bổ thành công");
+        let Decision::Assign { node_id } = Decision::from(&dong_chay) else {
             panic!("kỳ vọng Assign");
         };
         assert_ne!(node_id, cay.nhom[0], "nút bị chặn không được nhận lead");
@@ -454,11 +463,11 @@ async fn cham_thu_cong_giu_lai_o_hop_cho() {
     )
     .await;
 
-    let quyet = route(&pool, &mut valkey, actor_gd(&cay), nguon)
+    let dong_chay = route(&pool, &mut valkey, actor_gd(&cay), nguon)
         .await
         .expect("phân bổ thành công");
     assert_eq!(
-        quyet,
+        Decision::from(&dong_chay),
         Decision::HoldForManual {
             holder_node_id: cay.gd_node
         }
@@ -510,11 +519,11 @@ async fn nhieu_luot_dong_thoi_khong_mat_va_khong_trung() {
 
     let mut dem = std::collections::HashMap::new();
     for t in tac_vu {
-        let Decision::Assign { node_id } = t
+        let dong_chay = t
             .await
             .expect("tác vụ không panic")
-            .expect("phân bổ thành công")
-        else {
+            .expect("phân bổ thành công");
+        let Decision::Assign { node_id } = Decision::from(&dong_chay) else {
             panic!("kỳ vọng Assign");
         };
         *dem.entry(node_id).or_insert(0u32) += 1;
@@ -662,6 +671,7 @@ async fn phan_bo_giao_cho_quan_ly_truc_tiep_cua_nut_dich() {
             node_id: cay.nhom[0],
             quan_ly_user_id: quan_ly.clone(),
             phien_ban_moi: 2,
+            so_buoc: 1,
         }
     );
     let (owner, node, version) = doc_lead_db(&leads, &lead_id).await;
@@ -777,6 +787,7 @@ async fn phan_bo_thu_lai_khi_lead_doi_phien_ban_nhung_chu_so_huu_giu_nguyen() {
             node_id: cay.nhom[0],
             quan_ly_user_id: quan_ly.clone(),
             phien_ban_moi: 3,
+            so_buoc: 1,
         }
     );
     let (owner, node, version) = doc_lead_db(&leads, &lead_id).await;
@@ -882,5 +893,390 @@ async fn phan_bo_lai_tren_lead_da_phan_bo_khong_ghi_de() {
     assert_eq!(
         dem_outbox(&leads, &lead_id, "crm.leads.distributed").await,
         1
+    );
+}
+
+/// Đếm số mục trong hộp thư chờ chia của một lead.
+async fn dem_hop_thu(leads: &PgPool, lead_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM lead_holds WHERE lead_id = $1::uuid")
+        .bind(lead_id)
+        .fetch_one(leads)
+        .await
+        .expect("đếm hộp thư")
+}
+
+/// Đọc `(status, original_status)` của một lead.
+async fn doc_trang_thai_lead(leads: &PgPool, lead_id: &str) -> (String, String) {
+    let (status, original): (String, String) = sqlx::query_as(
+        r#"
+        SELECT l.status, COALESCE(h.original_status, '')
+        FROM leads l
+        LEFT JOIN lead_holds h ON h.lead_id = l.id
+        WHERE l.id = $1::uuid
+        "#,
+    )
+    .bind(lead_id)
+    .fetch_one(leads)
+    .await
+    .expect("đọc trạng thái lead");
+    (status, original)
+}
+
+#[tokio::test]
+async fn che_do_thu_cong_dua_lead_vao_hop_thu() {
+    let iam = ket_noi_db().await;
+    let leads = ket_noi_db_leads("hop-thu").await;
+    let mut valkey = ket_noi_valkey().await;
+
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+    // Chính sách MANUAL tại GĐ Khối: data dừng lại hộp thư của cấp đó.
+    tao_chinh_sach(
+        &iam,
+        &cay,
+        cay.gd_node,
+        "t1.d2",
+        Some(nguon),
+        "MANUAL",
+        5,
+        &[],
+    )
+    .await;
+    let nguoi_so_huu = tao_nguoi_dung(&iam, true).await;
+    let lead_id = tao_lead(&leads, cay.tree_id, &nguoi_so_huu, cay.gd_node, "t1.d2").await;
+
+    let ket_qua = phan_bo_lead(&iam, &leads, &mut valkey, &lead_id, Some(nguon))
+        .await
+        .expect("phân bổ không lỗi kỹ thuật");
+
+    assert_eq!(
+        ket_qua,
+        KetQuaPhanBo::ChoThuCong {
+            holder_node_id: cay.gd_node,
+            so_buoc: 0,
+        }
+    );
+
+    // Data nằm trong hộp thư của GĐ Khối.
+    assert_eq!(dem_hop_thu(&leads, &lead_id).await, 1);
+    let (holder, path): (i64, String) = sqlx::query_as(
+        "SELECT holder_org_node_id, holder_org_path::text FROM lead_holds WHERE lead_id = $1::uuid",
+    )
+    .bind(&lead_id)
+    .fetch_one(&leads)
+    .await
+    .expect("đọc hộp thư");
+    assert_eq!(holder, cay.gd_node);
+    assert_eq!(path, "t1.d2");
+
+    // Lead đổi sang trạng thái chờ chia thủ công, trạng thái cũ được lưu lại.
+    let (status, original) = doc_trang_thai_lead(&leads, &lead_id).await;
+    assert_eq!(status, "PENDING_MANUAL_DISTRIBUTION");
+    assert_eq!(original, "DANG_CHAM_SOC");
+
+    // Không có sự kiện "đã chia": data chưa tới ai.
+    assert_eq!(
+        dem_outbox(&leads, &lead_id, "crm.leads.distributed").await,
+        0
+    );
+    assert_eq!(
+        dem_outbox(&leads, &lead_id, "crm.leads.hold_enqueued").await,
+        1
+    );
+    assert_eq!(dem_nhat_ky(&leads, &lead_id, "CHO_PHAN_BO_THU_CONG").await, 1);
+}
+
+#[tokio::test]
+async fn che_do_thu_cong_khong_dua_lead_vao_hop_thu_hai_lan() {
+    let iam = ket_noi_db().await;
+    let leads = ket_noi_db_leads("hop-thu-hai-lan").await;
+    let mut valkey = ket_noi_valkey().await;
+
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+    tao_chinh_sach(
+        &iam,
+        &cay,
+        cay.gd_node,
+        "t1.d2",
+        Some(nguon),
+        "MANUAL",
+        5,
+        &[],
+    )
+    .await;
+    let nguoi_so_huu = tao_nguoi_dung(&iam, true).await;
+    let lead_id = tao_lead(&leads, cay.tree_id, &nguoi_so_huu, cay.gd_node, "t1.d2").await;
+
+    phan_bo_lead(&iam, &leads, &mut valkey, &lead_id, Some(nguon))
+        .await
+        .expect("phân bổ lần đầu");
+    phan_bo_lead(&iam, &leads, &mut valkey, &lead_id, Some(nguon))
+        .await
+        .expect("phân bổ lần hai không lỗi");
+
+    // Một data chỉ nằm trong một hộp thư.
+    assert_eq!(dem_hop_thu(&leads, &lead_id).await, 1);
+    assert_eq!(dem_nhat_ky(&leads, &lead_id, "CHO_PHAN_BO_THU_CONG").await, 1);
+}
+
+// --- Kiểm thử dòng chảy nhiều tầng -------------------------------------
+//
+// Cây kiểm thử: CEO (t1, L1) -> GĐ Khối (t1.d2, L2) -> Ban (t1.d2.b3, L3)
+// -> Phòng (t1.d2.b3.p4, L4) -> ba Trưởng nhóm (L5).
+//
+// `yeucau.md` §3.2.A: lead mới gắn vào một cây, rồi đi xuống từng cấp. Ở cấp
+// nào bật tự động chia thì lead tự động xuống cấp đó; ở cấp nào không bật thì
+// lead dừng lại và chờ quản lý chia tay.
+
+/// Tạo chính sách cho một nút bất kỳ trong cây.
+async fn tao_chinh_sach_tai(
+    pool: &PgPool,
+    cay: &Cay,
+    scope_node: i64,
+    scope_path: &str,
+    source_id: Option<i64>,
+    mode: &str,
+    target_level: i16,
+) -> i64 {
+    tao_chinh_sach(
+        pool,
+        cay,
+        scope_node,
+        scope_path,
+        source_id,
+        mode,
+        target_level,
+        &[],
+    )
+    .await
+}
+
+/// Chính sách AUTO ở L2 đẩy xuống L5; chính sách MANUAL ở L4 giữ data lại.
+///
+/// Đây là kịch bản cốt lõi của `yeucau.md`: cấp bật tự động thì data đi
+/// tiếp, cấp không bật thì data dừng và chờ chia tay.
+#[tokio::test]
+async fn dong_chay_dung_lai_o_cap_bat_tay_khong_bat_tay() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    // L2 bật tự động: đẩy data xuống L5.
+    tao_chinh_sach_tai(
+        &iam,
+        &cay,
+        cay.gd_node,
+        "t1.d2",
+        Some(nguon),
+        "AUTO_ROUND_ROBIN",
+        5,
+    )
+    .await;
+    // L4 không bật tự động: data dừng lại ở hộp thư L4.
+    let phong_node: i64 = sqlx::query_scalar(
+        "SELECT id FROM org_nodes WHERE tree_id = $1 AND org_path::text = 't1.d2.b3.p4'",
+    )
+    .bind(cay.tree_id)
+    .fetch_one(&iam)
+    .await
+    .expect("tìm nút phòng");
+    tao_chinh_sach_tai(
+        &iam,
+        &cay,
+        phong_node,
+        "t1.d2.b3.p4",
+        Some(nguon),
+        "MANUAL",
+        5,
+    )
+    .await;
+
+    // Người tạo lead đứng ở L4, nhưng dòng chảy bắt đầu ở nút có chính sách
+    // cao nhất (L2) vì L1 không có chính sách.
+    let actor = Actor {
+        tree_id: cay.tree_id,
+        node_id: phong_node,
+        path: "t1.d2.b3.p4",
+        level: lv(4),
+    };
+    let dong_chay = route(&iam, &mut valkey, actor, nguon)
+        .await
+        .expect("dòng chảy thành công");
+
+    // Dừng lại ở L4 vì L4 không bật tự động.
+    let KetThucDongChay::DungLai { node_id, cap } = dong_chay.ket_thuc else {
+        panic!("kỳ vọng dừng lại, nhận {:?}", dong_chay.ket_thuc);
+    };
+    assert_eq!(node_id, phong_node);
+    assert_eq!(cap, lv(4));
+}
+
+/// L2 và L3 đều bật tự động: data đi qua nhiều cấp trong một lần phân bổ.
+///
+/// Bước đi của dòng chảy được ghi lại đủ để truy vết, mỗi bước là một
+/// lần đẩy xuống cấp dưới.
+#[tokio::test]
+async fn dong_chay_đi_qua_nhieu_cap() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    // L2 đẩy xuống L3.
+    tao_chinh_sach_tai(
+        &iam,
+        &cay,
+        cay.gd_node,
+        "t1.d2",
+        Some(nguon),
+        "AUTO_ROUND_ROBIN",
+        3,
+    )
+    .await;
+    // L3 bật tự động: data tiếp tục đi xuống L4 rồi L5.
+    tao_chinh_sach_tai(
+        &iam,
+        &cay,
+        cay.ban_node,
+        "t1.d2.b3",
+        Some(nguon),
+        "AUTO_ROUND_ROBIN",
+        5,
+    )
+    .await;
+
+    let actor = actor_gd(&cay);
+    let dong_chay = route(&iam, &mut valkey, actor, nguon)
+        .await
+        .expect("dòng chảy thành công");
+
+    // Dòng chảy đi **từng cấp một**: L2 -> L3 -> L4 -> L5. Ba bước đẩy xuống.
+    //
+    // Việc không nhảy cóc từ L3 thẳng xuống L5 là cố ý: mỗi cấp trên đường đi
+    // đều phải có cơ hội quyết định, kể cả khi chính sách của cấp đó được
+    // kế thừa từ tổ tiên.
+    let buoc_day = dong_chay
+        .buoc
+        .iter()
+        .filter(|b| matches!(b, Buoc::DayXuong { .. }))
+        .count();
+    assert_eq!(buoc_day, 3, "phải có ba bước đẩy xuống: L2→L3, L3→L4, L4→L5");
+
+    // Bước đầu đi từ L2 (nút có chính sách cao nhất), không phải từ nút của
+    // người tạo lead.
+    let Buoc::DayXuong { tu_nut, .. } = &dong_chay.buoc[0] else {
+        panic!("bước đầu phải là đẩy xuống");
+    };
+    assert_eq!(*tu_nut, cay.gd_node);
+
+    // Các bước sau đi xuống đúng một cấp mỗi lần.
+    for (i, buoc) in dong_chay
+        .buoc
+        .iter()
+        .filter(|b| matches!(b, Buoc::DayXuong { .. }))
+        .enumerate()
+    {
+        let Buoc::DayXuong { cap_nhan, .. } = buoc else {
+            panic!("bước phải là đẩy xuống");
+        };
+        assert_eq!(*cap_nhan, lv(3 + i as u8), "bước {i} phải nhận cấp kế tiếp");
+    }
+
+    // Kết thúc ở một nhóm L5.
+    let KetThucDongChay::Het { node_id, cap } = dong_chay.ket_thuc else {
+        panic!("kỳ vọng kết thúc bằng giao cho quản lý, nhận {:?}", dong_chay.ket_thuc);
+    };
+    assert!(cay.nhom.contains(&node_id), "phải kết thúc ở một nhóm L5");
+    assert_eq!(cap, lv(5));
+}
+
+/// Chính sách MANUAL ở L2 giữ data lại ngay tại L2, không đẩy xuống L3.
+#[tokio::test]
+async fn dong_chay_dung_lai_ngay_tai_cap_bat_tay() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    tao_chinh_sach_tai(
+        &iam,
+        &cay,
+        cay.gd_node,
+        "t1.d2",
+        Some(nguon),
+        "MANUAL",
+        3,
+    )
+    .await;
+
+    let dong_chay = route(&iam, &mut valkey, actor_gd(&cay), nguon)
+        .await
+        .expect("dòng chảy thành công");
+
+    let KetThucDongChay::DungLai { node_id, cap } = dong_chay.ket_thuc else {
+        panic!("kỳ vọng dừng lại, nhận {:?}", dong_chay.ket_thuc);
+    };
+    assert_eq!(node_id, cay.gd_node);
+    assert_eq!(cap, lv(2));
+    // Không có bước đẩy xuống nào.
+    assert!(
+        dong_chay.buoc.iter().all(|b| !matches!(b, Buoc::DayXuong { .. })),
+        "cấp bật tay không được đẩy data xuống dưới"
+    );
+}
+
+/// Chính sách ở L1 (gốc cây) được áp dụng cho lead mà nhân viên sâu trong cây
+/// tạo ra: dòng chảy bắt đầu từ gốc, không phải từ nút của người tạo.
+#[tokio::test]
+async fn chinh_sach_o_goc_cay_dung_duoc_khi_nhan_vien_sau_trong_cay_tao_lead() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    let ceo_node: i64 = sqlx::query_scalar(
+        "SELECT id FROM org_nodes WHERE tree_id = $1 AND org_path::text = 't1'",
+    )
+    .bind(cay.tree_id)
+    .fetch_one(&iam)
+    .await
+    .expect("tìm nút gốc");
+    tao_chinh_sach_tai(
+        &iam,
+        &cay,
+        ceo_node,
+        "t1",
+        Some(nguon),
+        "AUTO_ROUND_ROBIN",
+        5,
+    )
+    .await;
+
+    // Nhân viên L4 tạo lead, nhưng dòng chảy bắt đầu từ L1.
+    let phong_node: i64 = sqlx::query_scalar(
+        "SELECT id FROM org_nodes WHERE tree_id = $1 AND org_path::text = 't1.d2.b3.p4'",
+    )
+    .bind(cay.tree_id)
+    .fetch_one(&iam)
+    .await
+    .expect("tìm nút phòng");
+    let actor = Actor {
+        tree_id: cay.tree_id,
+        node_id: phong_node,
+        path: "t1.d2.b3.p4",
+        level: lv(4),
+    };
+    let dong_chay = route(&iam, &mut valkey, actor, nguon)
+        .await
+        .expect("dòng chảy thành công");
+
+    let Buoc::DayXuong { tu_nut, .. } = &dong_chay.buoc[0] else {
+        panic!("bước đầu phải là đẩy xuống");
+    };
+    assert_eq!(
+        *tu_nut, ceo_node,
+        "dòng chảy phải bắt đầu từ nút gốc có chính sách"
     );
 }

@@ -1,6 +1,6 @@
 # 11. ĐƯỜNG ỐNG NHẬT KÝ BẤT BIẾN (AUDIT PIPELINE)
 
-> Phạm vi: Phân hệ 8 của `docs/06-technology-stack.md`, thực hiện `yeucau.md` §4
+> Phạm vi: Phân hệ 8 của `docs/06-technology-stack.md`, thực hiện yêu cầu nghiệp vụ §4
 > "HỆ THỐNG AUDIT LOG TOÀN DIỆN (ZERO-OMISSION AUDIT ARCHITECTURE)".
 >
 > Cập nhật lần cuối: 2026-11-30.
@@ -68,7 +68,7 @@ bắn thẳng vào ClickHouse.
 
 ## 3. Ba nguyên tắc bất biến được giữ nguyên
 
-Gộp ngôn ngữ không được làm mất bất kỳ tính chất bất biến nào của `yeucau.md` §4.
+Gộp ngôn ngữ không được làm mất bất kỳ tính chất bất biến nào của yêu cầu nghiệp vụ §4.
 
 ### 3.1 Chỉ ghi, không sửa
 
@@ -285,6 +285,6 @@ cấu trúc, nên dữ liệu đã ghi vẫn đọc được bình thường.
 
 ## 9. Câu hỏi còn mở
 
-Không có. `docs/PENDING-QUESTIONS.md` đã chốt đủ 23/23 câu hỏi, và việc gộp
+Không có. Toàn bộ câu hỏi đã được chốt, và việc gộp
 Phân hệ 8 là đề xuất kỹ thuật do người dùng nêu, không mở câu hỏi nghiệp vụ
 mới.

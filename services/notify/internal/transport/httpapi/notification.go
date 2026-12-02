@@ -23,6 +23,13 @@ type Handler struct {
 	svc    *service.Service
 	tokens *TokenVerifier
 	logger *slog.Logger
+	// internalToken là credential dùng chung giữa IAM và service Thông báo, dùng
+	// để xác thực các endpoint quản trị nội bộ (cấu hình thông báo theo cây cho
+	// System Admin).
+	//
+	// Rỗng nghĩa là các endpoint nội bộ trả 401 cho mọi request: không cấu hình
+	// credential thì không có đường nào vào được tầng quản trị.
+	internalToken string
 }
 
 // NewHandler tạo Handler. Trả lỗi nếu thiếu phụ thuộc.
@@ -31,6 +38,16 @@ func NewHandler(svc *service.Service, tokens *TokenVerifier, logger *slog.Logger
 		return nil, errors.New("thiếu phụ thuộc cho lớp HTTP thông báo")
 	}
 	return &Handler{svc: svc, tokens: tokens, logger: logger}, nil
+}
+
+// WithInternalToken gắn credential nội bộ dùng để xác thực endpoint quản trị.
+//
+// Hàm này tách riêng khỏi `NewHandler` vì credential là phụ thuộc tuỳ chọn:
+// service Thông báo vẫn phục vụ đầy đủ nghiệp vụ thông báo khi chưa cấu hình,
+// còn các endpoint quản trị nội bộ trả 401.
+func (h *Handler) WithInternalToken(token string) *Handler {
+	h.internalToken = strings.TrimSpace(token)
+	return h
 }
 
 // decodeJSON đọc đúng một đối tượng JSON, từ chối trường lạ và body quá lớn.
@@ -236,7 +253,26 @@ func (h *Handler) UnreadCount(w http.ResponseWriter, r *http.Request) {
 		System:  counts.System,
 		Company: counts.Company,
 		HRSLA:   counts.HRSLA,
+		Groups:  notificationGroupsDTO(counts),
 	})
+}
+
+// notificationGroupsDTO dựng danh sách nhóm danh mục kèm số đếm và mã danh
+// mục chuẩn thuộc mỗi nhóm.
+//
+// Nhóm không có thông báo chưa đọc vẫn được giữ lại (count = 0) để giao diện
+// hiển thị đủ danh mục, không phải chờ có dữ liệu mới mới thấy.
+func notificationGroupsDTO(counts domain.UnreadCounts) []notificationGroupDTO {
+	groups := make([]notificationGroupDTO, 0, len(domain.CategoryGroups))
+	for _, key := range domain.CategoryGroups {
+		groups = append(groups, notificationGroupDTO{
+			Key:        key,
+			Label:      domain.CategoryGroupLabel(key),
+			Count:      counts.CountForGroup(key),
+			Categories: domain.CategoriesForGroup(key),
+		})
+	}
+	return groups
 }
 
 // ListBroadcasts xử lý GET /api/v1/notifications/broadcasts.

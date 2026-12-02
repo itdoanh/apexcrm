@@ -22,9 +22,31 @@ func ActionURLForEvent(eventCode string) string {
 		return "/pool"
 	case EventUserPendingApproval:
 		return "/hr/approvals"
+	case EventPasswordSetupRequired:
+		// Đường dẫn mặc định. Thực tế đường dẫn có kèm token do IAM cung cấp
+		// trong sự kiện, nên `ActionURLForEvent` chỉ là phương án dự phòng
+		// khi sự kiện không mang `action_url`.
+		return "/setup-password"
 	default:
 		return "/notifications"
 	}
+}
+
+// ResolveActionURL chọn đường dẫn hành động cho một sự kiện.
+//
+// Đường dẫn do nguồn sự kiện chỉ định (`action_url`) được ưu tiên, vì nó có
+// thể chứa tham số riêng của sự kiện — ví dụ token đặt mật khẩu. Nếu không
+// có thì dùng đường dẫn mặc định theo mã sự kiện.
+//
+// Đường dẫn rỗng hoặc không phải đường dẫn nội bộ đều bị bỏ qua: chỉ chấp
+// nhận đường dẫn bắt đầu bằng `/` và không phải `//` (khi đó trình duyệt
+// hiểu là URL tuyệt đối, tức đường dẫn ra ngoài hệ thống).
+func ResolveActionURL(eventCode, override string) string {
+	trimmed := strings.TrimSpace(override)
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+		return trimmed
+	}
+	return ActionURLForEvent(eventCode)
 }
 
 // DigestContent dựng tiêu đề và tóm tắt cho một nhóm sự kiện được gom tin.
@@ -113,6 +135,13 @@ func RealtimeContent(eventCode string, data map[string]any) (string, string) {
 		return "Hết thời gian chờ ở kho số", "Bạn có thể nhận data từ kho số"
 	case EventUserPendingApproval:
 		return "Có hồ sơ nhân sự chờ duyệt", "Vào màn hình duyệt hồ sơ để xử lý"
+	case EventPasswordSetupRequired:
+		name, _ := data["full_name"].(string)
+		if strings.TrimSpace(name) == "" {
+			name = "bạn"
+		}
+		return "Hồ sơ của bạn đã được phê duyệt",
+			fmt.Sprintf("%s, hãy đặt mật khẩu để đăng nhập bằng email hoặc bằng Google", name)
 	default:
 		title := "Có sự kiện mới"
 		return title, title

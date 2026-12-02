@@ -26,8 +26,44 @@ const (
 	CapabilityDistributionConfigure = "distribution.configure"
 	// CapabilitySLAConfigure cho phép cấu hình luật SLA và trạng thái động.
 	CapabilitySLAConfigure = "sla.rule.configure"
-	// CapabilityHRManage cho phép quản lý vòng đời nhân sự.
+	// CapabilityStatusRead cho phép đọc danh mục trạng thái.
+	//
+	// Tách riêng khỏi `CapabilitySLAConfigure`: mọi người dùng đã xác thực
+	// đều cần biết trạng thái của lead để hiển thị danh sách và cập nhật
+	// data. Nếu gộp chung, tắt quyền cấu hình SLA sẽ khiến màn hình CRM
+	// không hiện được trạng thái.
+	CapabilityStatusRead = "status.read"
+	// CapabilityHRManage cho phép quản lý vòng đời nhân sự: kích hoạt hồ sơ
+	// (bước 2, việc của HR), cho nghỉ việc, điều chuyển và tái tuyển dụng.
+	//
+	// Đây là quyền của bộ phận Nhân sự và của CEO. Cấp quản lý khác không
+	// có quyền này, vì các thao tác này thay đổi trạng thái hồ sơ ở cấp
+	// toàn hệ thống.
 	CapabilityHRManage = "hr.manage"
+	// CapabilityHRInviteCreate cho phép tạo link mời nhân sự.
+	//
+	// `yeucau.md` §2.4.B.1: "Chỉ tài khoản từ cấp Trưởng phòng (Level 3)
+	// trở lên (hoặc Giám đốc/CEO) mới có nút tạo link mời".
+	//
+	// Tách riêng khỏi `CapabilityHRManage` vì quyền tạo link mời rộng hơn
+	// quyền quản lý vòng đời hồ sơ. Gộp chung sẽ chặn nhầm Trưởng phòng
+	// không tạo được link mời cho nhân sự của mình.
+	CapabilityHRInviteCreate = "hr.invite.create"
+	// CapabilityHRApprove cho phép duyệt hồ sơ nhân sự ở bước 1.
+	//
+	// `yeucau.md` §2.4.B.1: "Bước duyệt 1 (Duyệt chuyên môn): ... Người này
+	// xác nhận 'Đúng người của team tôi' và gán cấp bậc ban đầu", và "Quyền
+	// can thiệp: ... các cấp trên trực tiếp trong cùng nhánh cây (Giám đốc
+	// khối, CEO) đều có thể xem và duyệt thay".
+	CapabilityHRApprove = "hr.approve"
+	// CapabilityHRPersonnelManage cho phép xem và sửa hồ sơ nhân sự trong
+	// phạm vi quản lý: xem danh sách, xem chi tiết, sửa thông tin hồ sơ và
+	// đặt lại mật khẩu.
+	//
+	// Tách riêng khỏi `CapabilityHRManage` vì các thao tác này giới hạn theo
+	// nhánh cây của người thực hiện, nên mọi cấp quản lý đều làm được với
+	// nhân sự trong nhánh của mình.
+	CapabilityHRPersonnelManage = "hr.personnel.manage"
 	// CapabilityNotificationPolicyConfigure cho phép cấu hình chính sách thông báo
 	// của chính mình.
 	CapabilityNotificationPolicyConfigure = "notification.policy.configure"
@@ -40,6 +76,19 @@ const (
 	CapabilityAuditInspect = "audit.inspect"
 	// CapabilityOrgTreeManage cho phép quản lý cây tổ chức và cờ tính năng.
 	CapabilityOrgTreeManage = "org.tree.manage"
+	// CapabilityMarketingManage cho phép quản lý chiến dịch, chi phí quảng cáo
+	// và sổ cái hoa hồng 3 nguồn của khối Marketing.
+	CapabilityMarketingManage = "marketing.manage"
+	// CapabilityCustomerRead cho phép xem danh sách khách hàng.
+	CapabilityCustomerRead = "customer.read"
+	// CapabilityCustomerConvert cho phép chuyển đổi lead thành khách hàng
+	// và ghi nhận giao dịch tài chính.
+	CapabilityCustomerConvert = "customer.convert"
+	// CapabilityPolicyManage cho phép quản lý ma trận quyền và tính năng.
+	//
+	// Quyền này tách riêng khỏi `CapabilityOrgTreeManage` vì tắt module cây
+	// tổ chức không được làm mất chính màn hình dùng để bật lại quyền.
+	CapabilityPolicyManage = "policy.manage"
 )
 
 // NavigationItem là một mục trên thanh điều hướng mà giao diện sẽ hiển thị.

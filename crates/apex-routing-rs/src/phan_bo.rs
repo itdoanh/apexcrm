@@ -8,10 +8,11 @@
 //! Hai pool là hai cơ sở dữ liệu khác nhau, nên không có giao dịch xuyên DB. Việc ghi lead dùng khóa lạc quan
 //! `version`, và sự kiện outbox được ghi trong cùng transaction với cập nhật lead.
 
+use apex_domain_rs::{Buoc, KetThucDongChay};
 use redis::aio::MultiplexedConnection;
 use sqlx::PgPool;
 
-use crate::{Actor, Decision, Error, route, store};
+use crate::{Actor, Error, route, store};
 
 /// Topic vòng đời của lead, khớp với `TopicLifecycle` của service Lead.
 pub const TOPIC_VONG_DOI: &str = "crm.leads.lifecycle";
@@ -23,6 +24,24 @@ pub const HANH_DONG_PHAN_BO: &str = "PHAN_BO_TU_DONG";
 pub const HANH_DONG_THIEU_QUAN_LY: &str = "THIEU_QUAN_LY";
 /// Hành động nhật ký khi chính sách giữ lead ở hộp chờ thủ công.
 pub const HANH_DONG_CHO_THU_CONG: &str = "CHO_PHAN_BO_THU_CONG";
+/// Hành động nhật ký khi lead được tự động đẩy xuống một cấp.
+pub const HANH_DONG_DAY_XUONG: &str = "DAY_XUONG_CAP_DUOI";
+/// Loại sự kiện phát ra khi lead được giữ trong hộp chờ thủ công.
+///
+/// Sự kiện này cho biết data đang chờ quản lý chia tay, khác với
+/// `crm.leads.distributed` (đã chia xong cho một người nhận).
+pub const SU_KIEN_CHO_THU_CONG: &str = "crm.leads.hold_enqueued";
+/// Loại sự kiện phát ra ở mỗi bước tự động đẩy data xuống cấp dưới.
+///
+/// Sự kiện này cho biết hệ thống đã tự động chia data xuống nhánh dưới
+/// (`AUTO_DATA_DISTRIBUTED` theo `yeucau.md` §8.3 loại 4B). Người nhận là quản
+/// lý của nút vừa đẩy data đi, nên họ thấy data đang chảy trong nhánh mình.
+pub const SU_KIEN_DAY_XUONG: &str = "crm.leads.cascade_step";
+/// Trạng thái của lead khi nằm trong hộp chờ thủ công.
+///
+/// Khớp với `domain.StatusPendingManualDistribution` của service Lead và với
+/// danh mục trạng thái động trong bảng `statuses`.
+pub const TRANG_THAI_CHO_THU_CONG: &str = "PENDING_MANUAL_DISTRIBUTION";
 
 /// Hàng loạt dữ liệu từ lead_activities.
 #[allow(clippy::type_complexity)]
@@ -48,11 +67,20 @@ pub enum KetQuaPhanBo {
         node_id: i64,
         quan_ly_user_id: String,
         phien_ban_moi: i32,
+        /// Số bước tự động đã đẩy lead xuống các cấp dưới.
+        so_buoc: usize,
     },
     /// Nút đích chưa có quản lý đang hoạt động. Lead giữ nguyên chủ sở hữu.
     ThieuQuanLy { node_id: i64 },
-    /// Chính sách giữ lead ở hộp chờ của cấp đang xử lý.
-    ChoThuCong { holder_node_id: i64 },
+    /// Chính sách giữ lead ở hộp thư của cấp đang xử lý.
+    ///
+    /// `holder_node_id` là nút **giữ hộp thư** — nút có chính sách `MANUAL`,
+    /// không phải nút của người tạo lead.
+    ChoThuCong {
+        holder_node_id: i64,
+        /// Số bước tự động đã đẩy lead xuống trước khi dừng lại.
+        so_buoc: usize,
+    },
     /// Lead đã được phân bổ tự động trước đó. Không phân bổ lại.
     DaPhanBo { quan_ly_user_id: String },
 }
@@ -122,7 +150,7 @@ pub async fn phan_bo_lead(
         });
     }
 
-    let quyet = route(
+    let dong_chay = route(
         iam,
         valkey,
         Actor {
@@ -135,12 +163,20 @@ pub async fn phan_bo_lead(
     )
     .await?;
 
-    match quyet {
-        Decision::HoldForManual { holder_node_id } => {
-            ghi_nhat_ky(leads, &lead, HANH_DONG_CHO_THU_CONG, holder_node_id).await?;
-            Ok(KetQuaPhanBo::ChoThuCong { holder_node_id })
+    // Ghi nhật ký từng bước tự động và phát sự kiện cho cấp quản lý vừa đẩy
+    // data đi. Việc này phải xảy ra TRƯỚC khi giao lead, để lịch sử phản ánh
+    // đúng đường đi của data.
+    ghi_nhat_ky_cac_buoc(iam, leads, &lead, &dong_chay).await?;
+
+    match dong_chay.ket_thuc {
+        KetThucDongChay::DungLai { node_id, .. } => {
+            cho_lead_vao_hop_thu(iam, leads, &lead, node_id).await?;
+            Ok(KetQuaPhanBo::ChoThuCong {
+                holder_node_id: node_id,
+                so_buoc: dong_chay.so_buoc_tu_dong(),
+            })
         }
-        Decision::Assign { node_id } => {
+        KetThucDongChay::Het { node_id, .. } => {
             let path = store::node_path(iam, node_id)
                 .await?
                 .ok_or(Error::NutKhongTonTai(node_id))?;
@@ -153,9 +189,121 @@ pub async fn phan_bo_lead(
                 node_id,
                 quan_ly_user_id: quan_ly,
                 phien_ban_moi,
+                so_buoc: dong_chay.so_buoc_tu_dong(),
             })
         }
     }
+}
+
+/// Ghi nhật ký từng bước tự động của dòng chảy, và phát sự kiện cho cấp quản lý
+/// của nút vừa đẩy data đi.
+///
+/// Mỗi bước đẩy xuống là một mốc người quản lý cần biết: data của nhánh mình
+/// vừa được hệ thống tự động chia xuống (`yeucau.md` §8.3 loại 4B).
+///
+/// Sự kiện được ghi vào outbox trong transaction riêng, không gộp với giao lead:
+/// nếu giao lead thất bại thì nhật ký các bước vẫn còn, và người quản lý vẫn
+/// biết data đã đi đến đâu.
+async fn ghi_nhat_ky_cac_buoc(
+    iam: &PgPool,
+    leads: &PgPool,
+    lead: &LeadHienTai,
+    dong_chay: &crate::DongChay,
+) -> Result<(), Error> {
+    for buoc in &dong_chay.buoc {
+        let Buoc::DayXuong { tu_nut, den_nut, cap_nhan } = buoc else {
+            continue;
+        };
+
+        sqlx::query(
+            r#"
+            INSERT INTO lead_activities (lead_id, actor_user_id, action, detail)
+            VALUES ($1::uuid, $2::uuid, $3, $4::jsonb)
+            "#,
+        )
+        .bind(&lead.lead_id)
+        .bind(&lead.owner_user_id)
+        .bind(HANH_DONG_DAY_XUONG)
+        .bind(
+            serde_json::json!({
+                "tu_nut": tu_nut,
+                "den_nut": den_nut,
+                "cap_nhan": cap_nhan.value(),
+            })
+            .to_string(),
+        )
+        .execute(leads)
+        .await?;
+
+        // Người nhận thông báo là quản lý trực tiếp của nút vừa đẩy data đi.
+        // Không có quản lý thì bỏ qua bước này: lead vẫn đi tiếp bình thường.
+        let Some(quan_ly) = store::find_direct_manager(iam, *tu_nut).await? else {
+            continue;
+        };
+        let path = store::node_path(iam, *den_nut)
+            .await?
+            .unwrap_or_default();
+        let path_nguon = store::node_path(iam, *tu_nut)
+            .await?
+            .unwrap_or_default();
+        phat_su_kien_day_xuong(leads, lead, &quan_ly, &path, &path_nguon, *den_nut).await?;
+    }
+    Ok(())
+}
+
+/// Phát sự kiện "đã tự động đẩy data xuống cấp dưới" cho quản lý của nhánh.
+async fn phat_su_kien_day_xuong(
+    leads: &PgPool,
+    lead: &LeadHienTai,
+    quan_ly: &str,
+    path: &str,
+    path_nguon: &str,
+    den_nut: i64,
+) -> Result<(), Error> {
+    let (event_id, occurred_at): (String, String) = sqlx::query_as(
+        r#"
+        SELECT gen_random_uuid()::text,
+               to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+        "#,
+    )
+    .fetch_one(leads)
+    .await?;
+
+    let phong_bi = serde_json::json!({
+        "event_id": event_id,
+        "event_type": SU_KIEN_DAY_XUONG,
+        "occurred_at": occurred_at,
+        "payload": {
+            "lead_id": lead.lead_id,
+            "tree_id": lead.tree_id,
+            "recipient_user_id": quan_ly,
+            "owner_user_id": quan_ly,
+            "recipient_org_path": path_nguon,
+            "owner_org_path": path_nguon,
+            "target_org_node_id": den_nut,
+            "target_org_path": path,
+            "source_code": lead.source_code,
+            "status": lead.status,
+            "phone_masked": lead.phone_masked,
+        }
+    })
+    .to_string();
+
+    sqlx::query(
+        r#"
+        INSERT INTO outbox_events (event_id, event_type, topic, partition_key, payload)
+        VALUES ($1::uuid, $2, $3, $4, $5::jsonb)
+        "#,
+    )
+    .bind(&event_id)
+    .bind(SU_KIEN_DAY_XUONG)
+    .bind(TOPIC_VONG_DOI)
+    .bind(&lead.lead_id)
+    .bind(&phong_bi)
+    .execute(leads)
+    .await?;
+
+    Ok(())
 }
 
 async fn doc_lead(leads: &PgPool, lead_id: &str) -> Result<LeadHienTai, Error> {
@@ -320,7 +468,12 @@ async fn giao_lead_mot_lan(
         "payload": {
             "lead_id": lead.lead_id,
             "tree_id": lead.tree_id,
+            // Người nhận cuối cùng: quản lý trực tiếp của nút đích. Sự kiện
+            // này sinh ra thông báo "bạn vừa được giao data" cho họ
+            // (`LEAD_ASSIGNED_TO_ME` theo `yeucau.md` §8.3 loại 4C).
             "owner_user_id": quan_ly,
+            "recipient_user_id": quan_ly,
+            "recipient_org_path": path,
             "owner_org_path": path,
             "source_code": lead.source_code,
             "status": lead.status,
@@ -369,4 +522,187 @@ async fn ghi_nhat_ky(
     .execute(leads)
     .await?;
     Ok(())
+}
+
+/// Đưa lead vào hộp chờ chia thủ công của một nút tổ chức.
+///
+/// Theo `docs/03-data-distribution-engine.md` §3.3: khi chính sách phân bổ ở
+/// chế độ `MANUAL`, data dừng lại hộp thư đến của cấp đó để quản lý tự tích
+/// chọn chia tay cho cấp dưới.
+///
+/// Việc ghi diễn ra trong một transaction duy nhất với sự kiện outbox, nên
+/// hộp thư và sự kiện luôn khớp nhau: không có trường hợp data nằm trong hộp
+/// thư mà không ai biết.
+///
+/// Trạng thái của lead được đổi sang `PENDING_MANUAL_DISTRIBUTION` và trạng
+/// thái cũ được lưu lại trong `original_status`, để khi quản lý chia xong thì
+/// lead trở lại trạng thái trước đó thay vì trạng thái "chờ chia".
+///
+/// Lead đã nằm trong hộp thư thì không thêm lần nữa: hàm trả về `Ok(false)`
+/// để không phá vỡ tính idempotent của phân bổ.
+async fn cho_lead_vao_hop_thu(
+    iam: &PgPool,
+    leads: &PgPool,
+    lead: &LeadHienTai,
+    holder_node_id: i64,
+) -> Result<bool, Error> {
+    // Đường dẫn của nút giữ hộp thư nằm ở DB IAM (cây tổ chức). Bảng
+    // `lead_holds` nằm ở DB Lead, nên đường dẫn được đọc từ IAM rồi ghi sang
+    // DB Lead. Đây là đọc rồi ghi, không có giao dịch xuyên DB.
+    let path = store::node_path(iam, holder_node_id)
+        .await?
+        .ok_or(Error::NutKhongTonTai(holder_node_id))?;
+
+    // Người nhận thông báo "có data chờ chia thủ công" là quản lý trực tiếp
+    // của nút giữ hộp thư — `yeucau.md` §8.3 loại 4A.
+    //
+    // Không phải người tạo lead: người tạo chỉ đưa data vào hệ thống, còn
+    // người phải chia là quản lý của cấp đang giữ data.
+    let quan_ly_giu = store::find_direct_manager(iam, holder_node_id).await?;
+
+    let mut tx = leads.begin().await?;
+
+    // Lead đã nằm trong hộp thư rồi thì không thêm lần nữa.
+    let da_co: Option<(String,)> = sqlx::query_as(
+        "SELECT status FROM lead_holds WHERE lead_id = $1::uuid FOR UPDATE",
+    )
+    .bind(&lead.lead_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((trang_thai,)) = da_co {
+        if trang_thai == "PENDING" {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+    }
+
+    // Lấy trạng thái hiện tại của lead để lưu làm `original_status`.
+    let trang_thai_cu: Option<(String,)> =
+        sqlx::query_as("SELECT status FROM leads WHERE id = $1::uuid FOR UPDATE")
+            .bind(&lead.lead_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((trang_thai_cu,)) = trang_thai_cu else {
+        tx.rollback().await?;
+        return Err(Error::LeadKhongTonTai(lead.lead_id.clone()));
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO lead_holds
+          (tree_id, lead_id, holder_org_node_id, holder_org_path, source_id, source_code,
+           status, original_status, created_at)
+        VALUES ($1, $2::uuid, $3, $4::text::ltree, $5, $6, 'PENDING', $7, NOW())
+        ON CONFLICT (lead_id) DO NOTHING
+        "#,
+    )
+    .bind(lead.tree_id)
+    .bind(&lead.lead_id)
+    .bind(holder_node_id)
+    .bind(&path)
+    .bind(lead.source_id)
+    .bind(&lead.source_code)
+    .bind(&trang_thai_cu)
+    .execute(&mut *tx)
+    .await?;
+
+    let phien_ban_moi: Option<i32> = sqlx::query_scalar(
+        r#"
+        UPDATE leads
+        SET status = $3,
+            status_version = status_version + 1,
+            version = version + 1,
+            updated_at = NOW()
+        WHERE id = $1::uuid AND version = $2
+        RETURNING version
+        "#,
+    )
+    .bind(&lead.lead_id)
+    .bind(lead.version)
+    .bind(TRANG_THAI_CHO_THU_CONG)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(phien_ban_moi) = phien_ban_moi else {
+        // Phiên bản đã lệch: tiến trình khác đã sửa lead. Huỷ transaction và
+        // để tiến trình đó xử lý, không ghi đè.
+        tx.rollback().await?;
+        return Ok(false);
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO lead_activities (lead_id, actor_user_id, action, detail)
+        VALUES ($1::uuid, $2::uuid, $3, $4::jsonb)
+        "#,
+    )
+    .bind(&lead.lead_id)
+    .bind(&lead.owner_user_id)
+    .bind(HANH_DONG_CHO_THU_CONG)
+    .bind(
+        serde_json::json!({
+            "holder_org_node_id": holder_node_id,
+            "holder_org_path": path,
+            "from_status": trang_thai_cu,
+            "to_status": TRANG_THAI_CHO_THU_CONG,
+        })
+        .to_string(),
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let (event_id, occurred_at): (String, String) = sqlx::query_as(
+        r#"
+        SELECT gen_random_uuid()::text,
+               to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+        "#,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let phong_bi = serde_json::json!({
+        "event_id": event_id,
+        "event_type": SU_KIEN_CHO_THU_CONG,
+        "occurred_at": occurred_at,
+        "payload": {
+            "lead_id": lead.lead_id,
+            "tree_id": lead.tree_id,
+            // `owner_user_id` là người tạo lead, dùng để truy vết ai đưa data
+            // vào hệ thống. Không phải người nhận thông báo.
+            "owner_user_id": lead.owner_user_id,
+            // `owner_org_path` là nhánh của người tạo lead.
+            "owner_org_path": lead.owner_org_path,
+            "holder_org_node_id": holder_node_id,
+            // `holder_org_path` là nhánh GIỮ hộp thư — nhánh của người nhận
+            // thông báo, dùng để phân giải chính sách tầng 2 theo nhánh cây.
+            "holder_org_path": path,
+            // Người nhận thông báo: quản lý của nút giữ hộp thư. Rỗng khi nút
+            // đó chưa có quản lý đang hoạt động — khi đó không có ai để gửi.
+            "recipient_user_id": quan_ly_giu,
+            "recipient_org_path": path,
+            "source_code": lead.source_code,
+            "status": TRANG_THAI_CHO_THU_CONG,
+            "phone_masked": lead.phone_masked,
+            "version": phien_ban_moi,
+            "changed_fields": ["status"],
+        }
+    })
+    .to_string();
+
+    sqlx::query(
+        r#"
+        INSERT INTO outbox_events (event_id, event_type, topic, partition_key, payload)
+        VALUES ($1::uuid, $2, $3, $4, $5::jsonb)
+        "#,
+    )
+    .bind(&event_id)
+    .bind(SU_KIEN_CHO_THU_CONG)
+    .bind(TOPIC_VONG_DOI)
+    .bind(&lead.lead_id)
+    .bind(&phong_bi)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(true)
 }

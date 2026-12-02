@@ -18,6 +18,15 @@ const (
 	TopicUserTransferred = "crm.iam.user_transferred"
 	// TopicFeatureFlagUpdated phát khi cờ tính năng đổi trạng thái.
 	TopicFeatureFlagUpdated = "crm.org.node_feature_flag_updated"
+	// TopicPasswordSetupRequired phát khi hồ sơ nhân sự được kích hoạt và
+	// cần đặt mật khẩu.
+	//
+	// Yêu cầu người dùng: "sau khi đăng ký được phê duyệt thành công thì tự
+	// động có thông báo đặt mật khẩu mới bấm vào ra trang đặt mật khẩu".
+	//
+	// Payload mang `action_url` trỏ tới trang đặt mật khẩu kèm token. Token
+	// là secret nên chỉ đi trong sự kiện nội bộ, không ghi ra log.
+	TopicPasswordSetupRequired = "crm.iam.password_setup_required"
 )
 
 // EventTopics trả về mọi topic mà IAM phát ra, để khởi động tạo sẵn.
@@ -28,6 +37,7 @@ func EventTopics() []string {
 		TopicOrgNodeCreated,
 		TopicUserTransferred,
 		TopicFeatureFlagUpdated,
+		TopicPasswordSetupRequired,
 	}
 }
 

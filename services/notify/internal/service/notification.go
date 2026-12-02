@@ -33,6 +33,11 @@ type Service struct {
 type PushSender interface {
 	// PushToUser gửi một thông báo tới tất cả phiên đang mở của người nhận.
 	PushToUser(userID string, notification domain.Notification) error
+	// PushUnreadCount gửi bộ đếm chưa đọc mới tới các phiên đang mở.
+	//
+	// Hàm này không trả lỗi: đẩy badge là thao tác phụ, lỗi không được làm hỏng
+	// việc ghi thông báo.
+	PushUnreadCount(userID string, counts domain.UnreadCounts)
 }
 
 // New tạo use case Trung tâm Thông báo. Thiếu phụ thuộc bắt buộc thì trả lỗi.
@@ -74,12 +79,15 @@ func (s *Service) ListNotifications(ctx context.Context, a domain.Actor, limit i
 	if limit > maxPageSize {
 		limit = maxPageSize
 	}
-	if category != "" && !domain.ValidCategory(category) {
-		return ListPage{}, fmt.Errorf("danh mục không hợp lệ: %w", domain.ErrInvalidInput)
+	// Tham số danh mục chấp nhận cả mã danh mục chuẩn lẫn tên nhóm rút gọn
+	// mà bộ đếm chưa đọc trả về (xem `domain.ResolveCategoryFilter`).
+	categories, err := domain.ResolveCategoryFilter(category)
+	if err != nil {
+		return ListPage{}, fmt.Errorf("%w: %w", domain.ErrInvalidInput, err)
 	}
 	q := NotificationQuery{
 		RecipientUserID: a.UserID,
-		Category:        category,
+		Categories:      categories,
 		OnlyUnread:      onlyUnread,
 		Search:          strings.TrimSpace(search),
 		Limit:           limit + 1,
@@ -93,7 +101,7 @@ func (s *Service) ListNotifications(ctx context.Context, a domain.Actor, limit i
 	}
 
 	var rows []domain.Notification
-	err := s.repo.WithTx(ctx, func(tx Tx) error {
+	err = s.repo.WithTx(ctx, func(tx Tx) error {
 		r, err := tx.ListNotifications(ctx, q)
 		if err != nil {
 			return err
@@ -270,14 +278,12 @@ func (s *Service) UnreadCount(ctx context.Context, a domain.Actor) (domain.Unrea
 	return counts, nil
 }
 
-// refreshBadge đọc lại bộ đếm chưa đọc từ PostgreSQL và ghi vào cache.
+// refreshBadge đọc lại bộ đếm chưa đọc từ PostgreSQL, ghi vào cache và đẩy
+// tới các phiên WebSocket đang mở.
 //
-// Hàm này chạy sau khi thao tác đánh dấu đã đọc. Lỗi cache bị bỏ qua có chủ
-// đích, vì cache chỉ là bản sao tốc độ, nguồn sự thật vẫn là PostgreSQL.
+// Hàm này chạy sau mọi thao tác làm đổi số thông báo chưa đọc: có thông báo mới, đánh dấu đã đọc, ghim hay xoá.
+// Lỗi cache bị bỏ qua có chủ đích, vì cache chỉ là bản sao tốc độ, nguồn sự thật vẫn là PostgreSQL.
 func (s *Service) refreshBadge(ctx context.Context, userID string) {
-	if s.badge == nil {
-		return
-	}
 	var counts domain.UnreadCounts
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
 		c, err := tx.UnreadCounts(ctx, userID)
@@ -290,7 +296,14 @@ func (s *Service) refreshBadge(ctx context.Context, userID string) {
 	if err != nil {
 		return
 	}
-	_ = s.badge.Set(ctx, userID, counts)
+	if s.badge != nil {
+		_ = s.badge.Set(ctx, userID, counts)
+	}
+	// Đẩy badge tới các phiên đang mở để chuông trên thanh trên cập nhật
+	// ngay, không cần tải lại trang.
+	if s.push != nil {
+		s.push.PushUnreadCount(userID, counts)
+	}
 }
 
 // ListBroadcasts trả các thông báo broadcast còn hiệu lực và phù hợp với người gọi.
@@ -368,6 +381,9 @@ type CreateBroadcastInput struct {
 // - `DEPT_FUNCTION`: quản lý được phát cho chức năng phòng ban của mình.
 func (s *Service) CreateBroadcast(ctx context.Context, a domain.Actor, in CreateBroadcastInput) (domain.Broadcast, error) {
 	if err := a.Authorize(); err != nil {
+		return domain.Broadcast{}, err
+	}
+	if err := requireCapability(a, domain.CapabilityNotificationBroadcast); err != nil {
 		return domain.Broadcast{}, err
 	}
 	if err := validateBroadcastInput(&in); err != nil {

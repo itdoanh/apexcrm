@@ -108,28 +108,54 @@ func run(logger *slog.Logger) error {
 	svc.SetPushSender(hub)
 
 	// Consumer Kafka nghe sự kiện nguồn: data mới tới hàng đợi, data được tự
-	// động chia, cảnh báo SLA và data bị thu hồi về kho. Trước đây phần này nằm
-	// ở crate Rust `apex-notify-rs`; nay Phân hệ 7 gộp về 100% Go.
-	consumer, err := kafka.NewConsumer(cfg.KafkaBrokers, func(ctx context.Context, ev *kafka.SourceEvent) error {
-		_, err := svc.HandleSourceEvent(ctx, service.SourceEvent{
-			EventType:       ev.EventType,
-			EventCode:       ev.EventCode,
-			RecipientUserID: ev.RecipientUserID,
-			OrgPath:         ev.OrgPath,
-			Data:            ev.Data,
-		})
-		return err
-	}, logger)
-	if err != nil {
-		return fmt.Errorf("khởi tạo consumer Kafka: %w", err)
-	}
-	defer consumer.Close()
-	if err := consumer.Ping(startCtx); err != nil {
-		return fmt.Errorf("kết nối Kafka consumer: %w", err)
-	}
+	// động chia, cảnh báo SLA, data bị thu hồi về kho và yêu cầu đặt mật khẩu
+	// của nhân sự. Trước đây phần này nằm ở crate Rust `apex-notify-rs`; nay
+	// Phân hệ 7 gộp về 100% Go.
+	//
+	// Consumer chạy trong một vòng lặp giám sát: nếu nó dừng vì lỗi không lường
+	// trước được (ví dụ broker đổi cấu hình, client hỏng), tiến trình phải tự
+	// dựng lại consumer thay vì để thông báo im lặng mãi mãi.
 	go func() {
-		if err := consumer.Run(ctx); err != nil {
-			logger.Error("consumer thông báo dừng lỗi", "error", err)
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			consumer, err := kafka.NewConsumer(cfg.KafkaBrokers, func(ctx context.Context, ev *kafka.SourceEvent) error {
+				_, err := svc.HandleSourceEvent(ctx, service.SourceEvent{
+					EventType:       ev.EventType,
+					EventCode:       ev.EventCode,
+					RecipientUserID: ev.RecipientUserID,
+					OrgPath:         ev.OrgPath,
+					TreeID:          ev.TreeID,
+					Data:            ev.Data,
+					ActionURL:       ev.ActionURL,
+				})
+				return err
+			}, logger)
+			if err != nil {
+				logger.Error("khởi tạo consumer Kafka lỗi", "error", err)
+				if !sleepCtx(ctx, 3*time.Second) {
+					return
+				}
+				continue
+			}
+			if err := consumer.Ping(ctx); err != nil {
+				logger.Error("kết nối Kafka consumer lỗi", "error", err)
+				consumer.Close()
+				if !sleepCtx(ctx, 3*time.Second) {
+					return
+				}
+				continue
+			}
+			err = consumer.Run(ctx)
+			consumer.Close()
+			if ctx.Err() != nil {
+				return
+			}
+			logger.Error("consumer thông báo dừng lỗi, sẽ khởi động lại", "error", err)
+			if !sleepCtx(ctx, 3*time.Second) {
+				return
+			}
 		}
 	}()
 
@@ -148,6 +174,14 @@ func run(logger *slog.Logger) error {
 	handler, err := httpapi.NewHandler(svc, verifier, logger)
 	if err != nil {
 		return fmt.Errorf("khởi tạo handler HTTP: %w", err)
+	}
+	// Credential nội bộ cho endpoint quản trị của System Admin.
+	//
+	// Rỗng nghĩa là các endpoint này trả 401 cho mọi request. Đó là trạng thái
+	// an toàn: không có credential thì không có đường nào vào được tầng quản trị.
+	handler.WithInternalToken(cfg.InternalToken)
+	if cfg.InternalToken == "" {
+		logger.Warn("chưa cấu hình NOTIFY_INTERNAL_TOKEN, endpoint quản trị của System Admin sẽ không dùng được")
 	}
 
 	srv := &http.Server{
@@ -176,6 +210,20 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("Thông báo đã tắt")
 	return nil
+}
+
+// sleepCtx chờ trong khoảng thời gian đã cho, hoặc tới khi ctx bị hủy.
+//
+// Trả về false nếu ctx bị hủy trong lúc chờ.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func readyHandler(pool *pgxpool.Pool, cache *valkeycache.Client, kpub *kafka.Publisher) http.HandlerFunc {

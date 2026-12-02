@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/apexfintech/crm/services/leads/internal/domain"
+	"github.com/apexfintech/crm/services/leads/internal/platform/pool"
 	"github.com/apexfintech/crm/services/leads/internal/service"
 )
 
@@ -19,6 +21,15 @@ type Handler struct {
 	svc    *service.Service
 	tokens *TokenVerifier
 	logger *slog.Logger
+	// pool là cầu nối tới động cơ kho số Rust. Rỗng khi chưa cấu hình, thì các
+	// endpoint kho số trả lỗi rõ ràng thay vì im lặng.
+	pool *pool.Client
+	// internalToken là credential dùng chung giữa IAM và service Lead, dùng để
+	// xác thực các endpoint quản trị nội bộ (đọc dữ liệu cây cho System Admin).
+	//
+	// Rỗng nghĩa là các endpoint nội bộ trả 401 cho mọi request: không cấu hình
+	// credential thì không có đường nào vào được tầng quản trị.
+	internalToken string
 }
 
 // NewHandler tạo Handler. Trả lỗi nếu thiếu phụ thuộc.
@@ -27,6 +38,26 @@ func NewHandler(svc *service.Service, tokens *TokenVerifier, logger *slog.Logger
 		return nil, errors.New("thiếu phụ thuộc cho lớp HTTP Lead")
 	}
 	return &Handler{svc: svc, tokens: tokens, logger: logger}, nil
+}
+
+// WithInternalToken gắn credential nội bộ dùng để xác thực endpoint quản trị.
+//
+// Hàm này tách riêng khỏi `NewHandler` vì credential là phụ thuộc tuỳ chọn:
+// service Lead vẫn phục vụ đầy đủ nghiệp vụ lead khi chưa cấu hình, còn các
+// endpoint quản trị nội bộ trả 401.
+func (h *Handler) WithInternalToken(token string) *Handler {
+	h.internalToken = strings.TrimSpace(token)
+	return h
+}
+
+// WithPool gắn cầu nối động cơ kho số vào handler.
+//
+// Hàm này tách riêng khỏi `NewHandler` vì động cơ kho số là phụ thuộc tuỳ
+// chọn: service Lead vẫn chạy được (và vẫn phục vụ CRUD lead, trạng thái, SLA)
+// khi chưa bật động cơ kho số.
+func (h *Handler) WithPool(c *pool.Client) *Handler {
+	h.pool = c
+	return h
 }
 
 // decodeJSON đọc đúng một đối tượng JSON, từ chối trường lạ và body quá lớn.
@@ -77,6 +108,7 @@ func (h *Handler) CreateLead(w http.ResponseWriter, r *http.Request) {
 		Phone:      req.Phone,
 		AliasName:  req.AliasName,
 		SourceCode: req.SourceCode,
+		SourceID:   req.SourceID,
 		Status:     req.Status,
 		Info:       req.Info,
 	})

@@ -51,11 +51,21 @@ type Tx interface {
 	DeletePolicy(ctx context.Context, id int64) error
 	// PolicyCandidates đọc các dòng chính sách có thể áp dụng cho một người dùng.
 	PolicyCandidates(ctx context.Context, eventCode, userID, orgPath string) ([]domain.PolicyCandidate, error)
+	// TreePolicyCandidates đọc các dòng chính sách cấp cây áp dụng cho một cây.
+	TreePolicyCandidates(ctx context.Context, eventCode string, treeID int64) ([]domain.TreePolicyCandidate, error)
+	// ListTreePolicies đọc chính sách cấp cây theo bộ lọc cây và mã sự kiện.
+	ListTreePolicies(ctx context.Context, treeID int64, eventCode string) ([]domain.TreePolicy, error)
+	// GetTreePolicy đọc một chính sách cấp cây theo id.
+	GetTreePolicy(ctx context.Context, id int64) (domain.TreePolicy, error)
+	// UpsertTreePolicy ghi chính sách cấp cây, tạo mới nếu chưa có.
+	UpsertTreePolicy(ctx context.Context, p domain.TreePolicy, now time.Time) (domain.TreePolicy, error)
+	// DeleteTreePolicy xoá một chính sách cấp cây.
+	DeleteTreePolicy(ctx context.Context, id int64) error
 	// InsertOutbox ghi sự kiện vào outbox trong cùng transaction với nghiệp vụ.
 	InsertOutbox(ctx context.Context, ev OutboxEvent) error
 
 	// InsertDigestEvent ghi một sự kiện vào bảng đệm cho bộ gom tin.
-	InsertDigestEvent(ctx context.Context, eventCode, userID, orgPath string, data map[string]any, now time.Time) error
+	InsertDigestEvent(ctx context.Context, eventCode, userID, orgPath string, treeID int64, data map[string]any, now time.Time) error
 	// PendingDigestGroups liệt kê các nhóm sự kiện chờ gom.
 	//
 	// Mỗi nhóm là một cặp (mã sự kiện, người nhận). Chỉ những sự kiện chưa
@@ -88,8 +98,11 @@ type BadgeCache interface {
 type NotificationQuery struct {
 	// RecipientUserID là người nhận. Luôn bắt buộc.
 	RecipientUserID string
-	// Category lọc theo danh mục. Rỗng nghĩa là không lọc.
-	Category string
+	// Categories lọc theo danh mục. Rỗng nghĩa là không lọc.
+	//
+	// Dùng danh sách thay vì một chuỗi vì nhóm đếm gộp nhiều danh mục
+	// (ví dụ `hr_sla` gộp `HR_APPROVAL` và `SLA_COMPLIANCE`).
+	Categories []string
 	// OnlyUnread chỉ lấy thông báo chưa đọc.
 	OnlyUnread bool
 	// Search lọc theo tiêu đề và tóm tắt.
@@ -123,6 +136,11 @@ type DigestGroup struct {
 	RecipientUserID string
 	// OrgPath là đường dẫn tổ chức của người nhận, dùng để phân giải chính sách tầng 2.
 	OrgPath string
+	// TreeID là cây tổ chức của người nhận, dùng để phân giải chính sách tầng cây.
+	//
+	// Giá trị 0 nghĩa là sự kiện không xác định được cây (sự kiện cũ hơn
+	// migration 0002): khi đó không có tầng cấu hình theo cây nào áp dụng.
+	TreeID int64
 }
 
 // DigestEvent là một sự kiện đơn lẻ trong nhóm chờ gom.

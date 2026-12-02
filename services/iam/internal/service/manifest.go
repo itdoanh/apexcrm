@@ -23,7 +23,16 @@ func (s *Service) BuildManifest(ctx context.Context, userID string) (domain.Mani
 			return fmt.Errorf("tài khoản không còn hoạt động: %w", domain.ErrForbidden)
 		}
 
-		caps := domain.CapabilityFor(user.Level, user.DepartmentFunction)
+		// Phân quyền ba tầng: toàn cây, nút tổ chức, tài khoản.
+		//
+		// Quyền mặc định theo cấp bậc là tầng thấp nhất. Tầng nút ghi đè
+		// theo đường đi từ gốc xuống (nút gần nhất thắng), và tầng tài
+		// khoản thắng tất cả.
+		effective, err := s.resolveCapabilities(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		caps := effective.Capabilities
 		portal := domain.PortalFor(user.Level, user.DepartmentFunction)
 
 		// Cờ tính năng cấp hệ thống là nguồn sự thật chung cho mọi người.

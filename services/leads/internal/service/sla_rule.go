@@ -57,6 +57,9 @@ func (s *Service) ListSlaRules(ctx context.Context, actor domain.Actor, statusCo
 	if err := actor.Authorize(); err != nil {
 		return nil, err
 	}
+	if err := requireCapability(actor, domain.CapabilityStatusRead); err != nil {
+		return nil, err
+	}
 	code := strings.TrimSpace(statusCode)
 	if code != "" {
 		if err := domain.ValidateStatusCode(code); err != nil {
@@ -66,7 +69,7 @@ func (s *Service) ListSlaRules(ctx context.Context, actor domain.Actor, statusCo
 	var rules []domain.SlaRule
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
 		var e error
-		rules, e = tx.ListSlaRules(ctx, code, includeInactive)
+		rules, e = tx.ListSlaRules(ctx, actor.TreeID, code, includeInactive)
 		return e
 	})
 	if err != nil {
@@ -87,13 +90,26 @@ func (s *Service) CreateSlaRule(ctx context.Context, actor domain.Actor, in SlaR
 	if err := actor.Authorize(); err != nil {
 		return SlaRuleView{}, err
 	}
+	if err := requireCapability(actor, domain.CapabilitySLAConfigure); err != nil {
+		return SlaRuleView{}, err
+	}
 	if actor.IsStaff() {
 		return SlaRuleView{}, fmt.Errorf("nhân viên cấp 6 không được cấu hình luật SLA: %w", domain.ErrForbidden)
 	}
+	return s.createSlaRule(ctx, actor, in)
+}
+
+// createSlaRule tạo luật SLA mới.
+//
+// Tách riêng khỏi `CreateSlaRule` để tầng quản trị dùng lại được: toàn bộ ràng
+// buộc nghiệp vụ về mã trạng thái, loại hành động, thời lượng và tham số hành
+// động nằm ở đây.
+func (s *Service) createSlaRule(ctx context.Context, actor domain.Actor, in SlaRuleInput) (SlaRuleView, error) {
 	if in.StatusCode == nil || in.ActionType == nil || in.DurationMinutes == nil {
 		return SlaRuleView{}, fmt.Errorf("cần có mã trạng thái, loại hành động và thời lượng: %w", domain.ErrInvalidInput)
 	}
 	rule := domain.SlaRule{
+		TreeID:           actor.TreeID,
 		Timezone:         domain.SLADefaultTimezone,
 		Priority:         100,
 		IsActive:         true,
@@ -158,9 +174,9 @@ func (s *Service) CreateSlaRule(ctx context.Context, actor domain.Actor, in SlaR
 
 	var created domain.SlaRule
 	err := s.repo.WithTx(ctx, func(tx Tx) error {
-		// Mã trạng thái phải tồn tại trong danh mục, nếu không thì luật sẽ không
-		// bao giờ kích hoạt.
-		if _, err := tx.GetStatusByCode(ctx, rule.StatusCode, false); err != nil {
+		// Mã trạng thái phải tồn tại trong danh mục của cây này, nếu không thì
+		// luật sẽ không bao giờ kích hoạt.
+		if _, err := tx.GetStatusByCode(ctx, actor.TreeID, rule.StatusCode, false); err != nil {
 			return err
 		}
 		var e error
@@ -197,9 +213,19 @@ func (s *Service) UpdateSlaRule(ctx context.Context, actor domain.Actor, id int6
 	if err := actor.Authorize(); err != nil {
 		return SlaRuleView{}, err
 	}
+	if err := requireCapability(actor, domain.CapabilitySLAConfigure); err != nil {
+		return SlaRuleView{}, err
+	}
 	if actor.IsStaff() {
 		return SlaRuleView{}, fmt.Errorf("nhân viên cấp 6 không được cấu hình luật SLA: %w", domain.ErrForbidden)
 	}
+	return s.updateSlaRule(ctx, actor, id, in)
+}
+
+// updateSlaRule sửa một luật SLA theo id.
+//
+// Tách riêng khỏi `UpdateSlaRule` để tầng quản trị dùng lại được.
+func (s *Service) updateSlaRule(ctx context.Context, actor domain.Actor, id int64, in SlaRuleInput) (SlaRuleView, error) {
 	if id <= 0 {
 		return SlaRuleView{}, fmt.Errorf("mã luật SLA không hợp lệ: %w", domain.ErrInvalidInput)
 	}

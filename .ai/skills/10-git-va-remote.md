@@ -4,10 +4,10 @@
 
 | Remote | URL | Nội dung được đẩy | Danh tính commit |
 |---|---|---|---|
-| `itdoanh` | `https://github.com/itdoanh/apexcrm.git` | Toàn bộ dự án, gồm `.ai/`, `.cursor/`, `AGENTS.md` | `itdoanh` |
-| `apexfintech` | `https://github.com/apexfintech/crm.git` | Dự án, **loại trừ** `.ai/`, `.cursor/`, `AGENTS.md` | `apexfintech` |
+| `itdoanh` | `https://github.com/itdoanh/apexcrm.git` | Toàn bộ dự án, gồm `.ai/`, `.cursor/`, `AGENTS.md`, `yeucau.md` | `itdoanh` |
+| `apexfintech` | `https://github.com/apexfintech/crm.git` | Dự án, **loại trừ** `.ai/`, `.cursor/`, `AGENTS.md`, `yeucau.md` | `apexfintech` |
 
-Tài liệu hệ thống (`yeucau.md`, `docs/`) có trên cả hai remote.
+Tài liệu hệ thống (`docs/`) có trên cả hai remote. Riêng `yeucau.md` — đặc tả gốc — chỉ nằm ở remote `itdoanh`.
 
 ## Danh sách loại trừ khỏi remote `apexfintech`
 
@@ -16,6 +16,9 @@ Tài liệu hệ thống (`yeucau.md`, `docs/`) có trên cả hai remote.
 - `.ai/`
 - `.cursor/`
 - `AGENTS.md`
+- `docs/PENDING-QUESTIONS.md`
+- `docs/PENDING-QUESTIONS-DE-XUAT.md`
+- `yeucau.md`
 
 Nếu thêm file AI mới ở nơi khác, cập nhật `EXCLUDED_PATHS` và ghi vào nhật ký.
 

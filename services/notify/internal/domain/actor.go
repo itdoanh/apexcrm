@@ -1,9 +1,30 @@
-// Package domain chứa kiểu dữ liệu nghiệp vụ của Trung tâm Thông báo.
 package domain
 
 import (
 	"fmt"
 	"strings"
+)
+
+// Kiểm tra quyền theo module ở tầng service Thông báo.
+//
+// Gateway/BFF đã chặn ở tầng edge. Tuy nhiên service phải tự kiểm tra lại:
+// nếu ai đó gọi thẳng service (không qua Gateway) thì chỉ service mới là
+// ranh giới tin cậy cuối cùng.
+//
+// Danh mục ở đây phải khớp với `services/iam/internal/domain/manifest.go` và
+// `services/iam/internal/domain/capability_module.go`.
+
+const (
+	// CapabilityNotificationPolicyConfigure cho phép cấu hình chính sách
+	// thông báo.
+	CapabilityNotificationPolicyConfigure = "notification.policy.configure"
+	// CapabilityNotificationPolicyManageSubordinates cho phép cấu hình chính
+	// sách thông báo cho cấp dưới.
+	CapabilityNotificationPolicyManageSubordinates = "notification.policy.manage_subordinates"
+	// CapabilityNotificationBroadcast cho phép phát thông báo hàng loạt.
+	CapabilityNotificationBroadcast = "notification.broadcast"
+	// CapabilityModuleNotifications là module thông báo.
+	CapabilityModuleNotifications = "module.notifications"
 )
 
 // Actor là người gọi API, lấy từ claim của access token do IAM phát hành.
@@ -14,6 +35,25 @@ type Actor struct {
 	OrgPath            string
 	Level              int
 	DepartmentFunction string
+	// Capabilities là tập quyền hiệu lực, lấy từ claim `caps` của access
+	// token do IAM phát hành.
+	//
+	// Rỗng nghĩa là token không mang claim `caps`: khi đó service chỉ dựa
+	// vào quy tắc cấp bậc và bộ phận trong `Authorize`.
+	Capabilities map[string]bool
+}
+
+// Can cho biết người gọi có quyền hành động này hay không.
+//
+// Quyền phải nằm trong claim `caps` VÀ module thông báo phải đang mở.
+func (a Actor) Can(capability string) bool {
+	if a.Capabilities == nil {
+		return false
+	}
+	if !a.Capabilities[CapabilityModuleNotifications] {
+		return false
+	}
+	return a.Capabilities[capability]
 }
 
 // Authorize kiểm tra người gọi có dùng được Trung tâm Thông báo hay không.

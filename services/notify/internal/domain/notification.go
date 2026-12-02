@@ -182,6 +182,24 @@ type UnreadCounts struct {
 	HRSLA   int `json:"hr_sla"`
 }
 
+// CountForGroup trả về số thông báo chưa đọc của một nhóm danh mục.
+func (c UnreadCounts) CountForGroup(group string) int {
+	switch group {
+	case CategoryGroupData:
+		return c.Data
+	case CategoryGroupPayroll:
+		return c.Payroll
+	case CategoryGroupSystem:
+		return c.System
+	case CategoryGroupCompany:
+		return c.Company
+	case CategoryGroupHRSLA:
+		return c.HRSLA
+	default:
+		return 0
+	}
+}
+
 // NormalizeEventCode chuẩn hóa mã sự kiện: viết hoa và bỏ khoảng trắng thừa.
 func NormalizeEventCode(s string) string {
 	return strings.ToUpper(strings.TrimSpace(s))

@@ -68,6 +68,15 @@ func (c *Client) Ping(ctx context.Context) error {
 //
 // Hàm này được IAM gọi khi ngân sự được kích hoạt hoặc chuyển sang INACTIVE.
 // Giá trị tăng dần theo thời gian, nên token cũ (mang giá trị nhỏ hơn) bị từ chối.
+//
+// Hợp đồng giữa hai service: IAM ghi vào đúng key này, Gateway đọc. Tiền tố key
+// `gw:tv:` và chỉ số database phải giống nhau ở cả hai bên.
+//
+//	services/iam/internal/platform/valkeycache/cache.go        (bên ghi)
+//	services/gateway-bff/internal/platform/valkeycache/cache.go (bên đọc)
+//
+// Không dùng package dùng chung giữa hai service vì chúng có `go.mod` riêng và
+// phải triển khai độc lập.
 func (c *Client) SetTokenVersion(ctx context.Context, userID string, version int64) error {
 	if userID == "" {
 		return errors.New("thiếu user_id để ghi token_version")
@@ -78,6 +87,21 @@ func (c *Client) SetTokenVersion(ctx context.Context, userID string, version int
 	key := keyPrefixTokenVer + userID
 	if err := c.rdb.Set(ctx, key, version, c.tokenVersionTTL).Err(); err != nil {
 		return fmt.Errorf("ghi token_version: %w", err)
+	}
+	return nil
+}
+
+// DeleteTokenVersion xoá bản ghi `token_version` của một người dùng.
+//
+// Dùng khi dọn dữ liệu sau test, hoặc khi cần buộc Gateway đọc lại từ nguồn
+// sự thật. Không dùng trong đường nghiệp vụ: mất bản ghi đồng nghĩa với việc
+// phiên bị coi là chưa từng bị thu hồi.
+func (c *Client) DeleteTokenVersion(ctx context.Context, userID string) error {
+	if userID == "" {
+		return errors.New("thiếu user_id để xoá token_version")
+	}
+	if err := c.rdb.Del(ctx, keyPrefixTokenVer+userID).Err(); err != nil {
+		return fmt.Errorf("xoá token_version: %w", err)
 	}
 	return nil
 }

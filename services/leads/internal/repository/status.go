@@ -10,7 +10,7 @@ import (
 )
 
 // statusColumns là danh sách cột đọc trạng thái. Thứ tự phải khớp với scanStatus.
-const statusColumns = `id, status_code, status_name, status_group, display_order, display_color,
+const statusColumns = `id, tree_id, status_code, status_name, status_group, display_order, display_color,
 	is_conversion_status, is_counter_status, max_counter, min_interval_minutes, is_active,
 	created_by_admin_id::text, created_at, updated_at`
 
@@ -18,7 +18,7 @@ const statusColumns = `id, status_code, status_name, status_group, display_order
 func scanStatus(row pgx.Row) (domain.Status, error) {
 	var st domain.Status
 	err := row.Scan(
-		&st.ID, &st.Code, &st.Name, &st.Group, &st.DisplayOrder, &st.DisplayColor,
+		&st.ID, &st.TreeID, &st.Code, &st.Name, &st.Group, &st.DisplayOrder, &st.DisplayColor,
 		&st.IsConversionStatus, &st.IsCounterStatus, &st.MaxCounter, &st.MinIntervalMinutes,
 		&st.IsActive, &st.CreatedByAdminID, &st.CreatedAt, &st.UpdatedAt,
 	)
@@ -28,15 +28,18 @@ func scanStatus(row pgx.Row) (domain.Status, error) {
 	return st, nil
 }
 
-// ListStatuses đọc danh mục trạng thái động, sắp theo thứ tự hiển thị.
-func (t *txStore) ListStatuses(ctx context.Context, includeInactive bool) ([]domain.Status, error) {
-	query := `SELECT ` + statusColumns + ` FROM statuses`
+// ListStatuses đọc danh mục trạng thái động của một cây, sắp theo thứ tự hiển thị.
+//
+// treeID là cây sở hữu danh mục. Mỗi cây có bộ trạng thái riêng (migration
+// 0015), nên truy vấn luôn khoá theo cây.
+func (t *txStore) ListStatuses(ctx context.Context, treeID int64, includeInactive bool) ([]domain.Status, error) {
+	query := `SELECT ` + statusColumns + ` FROM statuses WHERE tree_id = $1`
 	if !includeInactive {
-		query += ` WHERE is_active = TRUE`
+		query += ` AND is_active = TRUE`
 	}
 	query += ` ORDER BY display_order, id`
 
-	rows, err := t.tx.Query(ctx, query)
+	rows, err := t.tx.Query(ctx, query, treeID)
 	if err != nil {
 		return nil, mapErr("đọc danh mục trạng thái", err)
 	}
@@ -56,29 +59,30 @@ func (t *txStore) ListStatuses(ctx context.Context, includeInactive bool) ([]dom
 	return out, nil
 }
 
-// GetStatusByCode đọc một trạng thái theo mã. Khi lock = true, dòng bị khóa đến hết transaction.
-func (t *txStore) GetStatusByCode(ctx context.Context, code string, lock bool) (domain.Status, error) {
-	query := `SELECT ` + statusColumns + ` FROM statuses WHERE status_code = $1`
+// GetStatusByCode đọc một trạng thái theo mã trong một cây.
+// Khi lock = true, dòng bị khóa đến hết transaction.
+func (t *txStore) GetStatusByCode(ctx context.Context, treeID int64, code string, lock bool) (domain.Status, error) {
+	query := `SELECT ` + statusColumns + ` FROM statuses WHERE tree_id = $1 AND status_code = $2`
 	if lock {
 		query += ` FOR UPDATE`
 	}
-	st, err := scanStatus(t.tx.QueryRow(ctx, query, code))
+	st, err := scanStatus(t.tx.QueryRow(ctx, query, treeID, code))
 	if err != nil {
 		return domain.Status{}, mapErr("đọc trạng thái", err)
 	}
 	return st, nil
 }
 
-// InsertStatus ghi trạng thái mới. Trùng mã thì trả ErrConflict.
+// InsertStatus ghi trạng thái mới. Trùng mã trong cùng cây thì trả ErrConflict.
 func (t *txStore) InsertStatus(ctx context.Context, st domain.Status) (domain.Status, error) {
 	query := `
-		INSERT INTO statuses (status_code, status_name, status_group, display_order, display_color,
+		INSERT INTO statuses (tree_id, status_code, status_name, status_group, display_order, display_color,
 		                     is_conversion_status, is_counter_status, max_counter, min_interval_minutes,
 		                     is_active, created_by_admin_id, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid, $12, $13)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::uuid, $13, $14)
 		RETURNING ` + statusColumns
 	row := t.tx.QueryRow(ctx, query,
-		st.Code, st.Name, st.Group, st.DisplayOrder, st.DisplayColor,
+		st.TreeID, st.Code, st.Name, st.Group, st.DisplayOrder, st.DisplayColor,
 		st.IsConversionStatus, st.IsCounterStatus, st.MaxCounter, st.MinIntervalMinutes,
 		st.IsActive, st.CreatedByAdminID, st.CreatedAt, st.UpdatedAt,
 	)
@@ -93,13 +97,13 @@ func (t *txStore) InsertStatus(ctx context.Context, st domain.Status) (domain.St
 func (t *txStore) UpdateStatus(ctx context.Context, st domain.Status) (domain.Status, error) {
 	query := `
 		UPDATE statuses
-		SET status_name = $2, status_group = $3, display_order = $4, display_color = $5,
-		    is_conversion_status = $6, is_counter_status = $7, max_counter = $8,
-		    min_interval_minutes = $9, is_active = $10, updated_at = $11
-		WHERE id = $1
+		SET status_name = $3, status_group = $4, display_order = $5, display_color = $6,
+		    is_conversion_status = $7, is_counter_status = $8, max_counter = $9,
+		    min_interval_minutes = $10, is_active = $11, updated_at = $12
+		WHERE id = $1 AND tree_id = $2
 		RETURNING ` + statusColumns
 	row := t.tx.QueryRow(ctx, query,
-		st.ID, st.Name, st.Group, st.DisplayOrder, st.DisplayColor,
+		st.ID, st.TreeID, st.Name, st.Group, st.DisplayOrder, st.DisplayColor,
 		st.IsConversionStatus, st.IsCounterStatus, st.MaxCounter, st.MinIntervalMinutes,
 		st.IsActive, st.UpdatedAt,
 	)

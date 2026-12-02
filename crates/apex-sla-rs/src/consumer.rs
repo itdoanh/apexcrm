@@ -27,6 +27,9 @@ pub const SU_KIEN_LEAD_CAP_NHAT: &str = "crm.leads.lead_updated";
 /// Nhóm consumer của động cơ SLA.
 pub const NHOM_CONSUMER: &str = "apex-sla";
 
+/// Số giây chờ trước khi thử vào lại nhóm consumer sau lỗi Kafka tạm thời.
+pub const CHO_LAI_GIAY: u64 = 3;
+
 /// Lỗi của consumer.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -154,7 +157,7 @@ pub async fn hen_cho_su_kien(
         SELECT l.id::text, l.status_version, l.updated_at, l.tree_id,
                CASE WHEN s.is_counter_status THEN l.no_answer_count ELSE NULL END
         FROM leads l
-        JOIN statuses s ON s.status_code = l.status
+        JOIN statuses s ON s.tree_id = l.tree_id AND s.status_code = l.status
         WHERE l.id = $1::uuid
         "#,
     )
@@ -197,8 +200,57 @@ pub async fn hen_cho_su_kien(
 
 /// Kết nối vào nhóm consumer, rồi đọc và xử lý liên tục các sự kiện lead.
 ///
-/// Hàm này chạy mãi cho đến khi có lỗi Kafka hoặc được huỷ.
+/// Hàm này chạy mãi cho tới khi được huỷ. Lỗi Kafka tạm thời KHÔNG làm dừng
+/// consumer: xem [`chay_vo_lap`] để biết lý do.
 pub async fn chay(
+    cfg: &CauHinh,
+    leads: &PgPool,
+    valkey: &mut MultiplexedConnection,
+    khoa: &str,
+) -> Result<(), Error> {
+    chay_vo_lap(cfg, leads, valkey, khoa).await
+}
+
+/// Chạy vòng lặp consumer, tự vào lại nhóm khi gặp lỗi Kafka tạm thời.
+///
+/// Vì sao cần vòng lặp này.
+///
+/// Broker Kafka có thể khởi động lại (hoặc bị đổi vị trí coordinator) khi hệ
+/// thống đang chạy. Lúc đó broker trả về các mã lỗi tạm thời như
+/// `NotCoordinatorForGroup` (16), `GroupCoordinatorNotAvailable` (15),
+/// `UnknownMemberId` (25) hay `RebalanceInProgress` (27). Đây là lỗi *tạm thời*:
+/// client chỉ cần thử lại sau một khoảng chờ.
+///
+/// Nếu coi lỗi đó là lỗi chết được thì động cơ dừng hẳn, và mọi sự kiện phát
+/// sinh trong lúc đó nằm im trong topic chờ được đọc. Người dùng không thấy
+/// cảnh báo SLA, và hẹn giờ không bao giờ được đặt — mà không có lỗi nào hiện
+/// ra ngoài ngoài log.
+///
+/// Vì vậy: lỗi tạm thời thì ghi log, chờ, rồi vào lại nhóm. Lỗi không tạm
+/// thời thì mới trả về lỗi để tiến trình khởi động lại toàn bộ.
+async fn chay_vo_lap(
+    cfg: &CauHinh,
+    leads: &PgPool,
+    valkey: &mut MultiplexedConnection,
+    khoa: &str,
+) -> Result<(), Error> {
+    loop {
+        match chay_mot_lan(cfg, leads, valkey, khoa).await {
+            Ok(()) => return Ok(()),
+            Err(err) if lai_loi_tam_thoi(&err) => {
+                tracing::warn!(
+                    nhom = %cfg.nhom,
+                    "lỗi Kafka tạm thời, thử vào lại nhóm sau {CHO_LAI_GIAY} giây: {err}"
+                );
+                tokio::time::sleep(std::time::Duration::from_secs(CHO_LAI_GIAY)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Chạy một phiên làm việc của consumer: vào nhóm, đọc và xử lý tới khi lỗi.
+async fn chay_mot_lan(
     cfg: &CauHinh,
     leads: &PgPool,
     valkey: &mut MultiplexedConnection,
@@ -230,6 +282,53 @@ pub async fn chay(
         }
     }
     Ok(())
+}
+
+/// Cho biết lỗi Kafka có phải lỗi tạm thời hay không.
+///
+/// Lỗi tạm thời là lỗi mà client chỉ cần thử lại, không phải lỗi cấu hình
+/// sai. Danh sách mã lấy theo tài liệu lỗi của Kafka protocol.
+pub fn lai_loi_tam_thoi(err: &Error) -> bool {
+    match err {
+        Error::Kafka(samsa::prelude::Error::KafkaError(ma)) => matches!(
+            ma,
+            // Coordinator đang được bầu hoặc chuyển sang broker khác.
+            samsa::prelude::KafkaCode::NotCoordinatorForGroup
+            | samsa::prelude::KafkaCode::GroupCoordinatorNotAvailable
+            | samsa::prelude::KafkaCode::GroupLoadInProgress
+            // Thành viên không còn thuộc thế hệ hiện tại của nhóm: phải vào lại.
+            | samsa::prelude::KafkaCode::UnknownMemberId
+            | samsa::prelude::KafkaCode::IllegalGeneration
+            | samsa::prelude::KafkaCode::RebalanceInProgress
+            // Lỗi mạng và broker tạm thời không sẵn sàng.
+            | samsa::prelude::KafkaCode::RequestTimedOut
+            | samsa::prelude::KafkaCode::BrokerNotAvailable
+            | samsa::prelude::KafkaCode::NetworkException
+            | samsa::prelude::KafkaCode::LeaderNotAvailable
+            | samsa::prelude::KafkaCode::NotLeaderForPartition
+            | samsa::prelude::KafkaCode::UnknownTopicOrPartition
+        ),
+        // Mất kết nối TCP tới broker: cũng là lỗi tạm thời.
+        Error::Kafka(samsa::prelude::Error::IoError(_)) => true,
+        // Broker đóng kết nối giữa chừng (thường là lúc broker restart).
+        // `samsa` báo thành `MissingData` vì không đọc được phản hồi.
+        Error::Kafka(samsa::prelude::Error::MissingData(_)) => true,
+        // Broker có mặt trong metadata nhưng chưa có kết nối TCP tới nó, và
+        // metadata cần được đồng bộ lại. Cả hai đều là trạng thái tạm thời.
+        Error::Kafka(samsa::prelude::Error::NoConnectionForBroker(_)) => true,
+        Error::Kafka(samsa::prelude::Error::MetadataNeedsSync) => true,
+        // `AssignmentStrategyNotSupported` là hệ quả của việc `samsa` BỎ QUA
+        // `error_code` của phản hồi `JoinGroup`. Khi broker trả về lỗi tạm thời
+        // (ví dụ lúc broker vừa khởi động lại), `samsa` vẫn tiếp tục đi vào
+        // phần phân bổ với `protocol_name` rỗng, và `assignor::assign` không
+        // hỗ trợ chiến lược rỗng nên trả về lỗi này.
+        //
+        // Nói cách khác: lỗi này KHÔNG phải do cấu hình sai, mà là triệu chứng
+        // của một lỗi JoinGroup tạm thời đã bị `samsa` nuốt mất. Thử vào lại
+        // nhóm là cách phục hồi đúng.
+        Error::Kafka(samsa::prelude::Error::AssignmentStrategyNotSupported(_)) => true,
+        _ => false,
+    }
 }
 
 /// Xử lý một bản ghi Kafka. Bản ghi lỗi không làm dừng consumer, chỉ ghi log.
@@ -264,6 +363,67 @@ async fn xu_ly_tin(
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loi_kafka_tam_thoi_duoc_cho_la_tam_thoi() {
+        // Mã lỗi broker trả về khi nó vừa khởi động lại và coordinator đang
+        // được bầu hoặc chuyển sang broker khác.
+        let cac_ma = [
+            samsa::prelude::KafkaCode::NotCoordinatorForGroup,
+            samsa::prelude::KafkaCode::GroupCoordinatorNotAvailable,
+            samsa::prelude::KafkaCode::GroupLoadInProgress,
+            samsa::prelude::KafkaCode::UnknownMemberId,
+            samsa::prelude::KafkaCode::IllegalGeneration,
+            samsa::prelude::KafkaCode::RebalanceInProgress,
+            samsa::prelude::KafkaCode::RequestTimedOut,
+            samsa::prelude::KafkaCode::BrokerNotAvailable,
+            samsa::prelude::KafkaCode::NetworkException,
+            samsa::prelude::KafkaCode::LeaderNotAvailable,
+            samsa::prelude::KafkaCode::NotLeaderForPartition,
+            samsa::prelude::KafkaCode::UnknownTopicOrPartition,
+        ];
+        for ma in cac_ma {
+            let err = Error::Kafka(samsa::prelude::Error::KafkaError(ma));
+            assert!(
+                lai_loi_tam_thoi(&err),
+                "mã lỗi {ma:?} phải được coi là lỗi tạm thời"
+            );
+        }
+    }
+
+    #[test]
+    fn loi_khong_phai_tam_thoi_duoc_phan_biet() {
+        // OFFSET_OUT_OF_RANGE là lỗi dữ liệu, không phải lỗi tạm thời:
+        // chờ thêm cũng không giải quyết được.
+        let err = Error::Kafka(samsa::prelude::Error::KafkaError(
+            samsa::prelude::KafkaCode::OffsetOutOfRange,
+        ));
+        assert!(!lai_loi_tam_thoi(&err));
+
+        // Lỗi không liên quan tới Kafka cũng không phải lỗi tạm thời.
+        let err = Error::TruongThieu("payload.lead_id".to_owned());
+        assert!(!lai_loi_tam_thoi(&err));
+    }
+
+    #[test]
+    fn mat_ket_noi_tcp_cung_la_loi_tam_thoi() {
+        let err = Error::Kafka(samsa::prelude::Error::IoError(
+            std::io::ErrorKind::ConnectionRefused,
+        ));
+        assert!(lai_loi_tam_thoi(&err));
+    }
+
+    #[test]
+    fn assignor_chi_hoa_lien_loi_khong_phai_loi_cau_hinh_sai() {
+        // `samsa` bo qua `error_code` cua phan hoi `JoinGroup`, nen khi broker
+        // tra loi tam thoi thi `protocol_name` rong va `assignor::assign` tra
+        // loi nay. Day la trieu chung cua loi JoinGroup tam thoi da bi nuot mat,
+        // nen phai coi la loi tam thoi de thu vao lai nhom.
+        let err = Error::Kafka(samsa::prelude::Error::AssignmentStrategyNotSupported(
+            String::new(),
+        ));
+        assert!(lai_loi_tam_thoi(&err));
+    }
 
     #[test]
     fn giai_ma_su_kien_lead_cap_nhat() {

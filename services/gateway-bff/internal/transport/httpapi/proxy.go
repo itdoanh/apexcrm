@@ -35,6 +35,19 @@ type TokenVersionStore interface {
 	TokenVersion(ctx context.Context, userID string) (version int64, found bool, err error)
 }
 
+// CapabilityStore là nơi đọc tập quyền hiệu lực của người dùng.
+//
+// Bản sao quyền do IAM ghi vào Valkey (`gw:caps:<user_id>`) khi đăng nhập và
+// khi quyền thay đổi. Gateway đọc bản sao này để chặn API theo quyền mà
+// không phải gọi IAM ở mỗi request.
+type CapabilityStore interface {
+	// Capabilities trả danh sách mã quyền hiệu lực của người dùng.
+	//
+	// found = false nghĩa là chưa có bản sao: Gateway dùng claim `caps` trong
+	// token làm phương án dự phòng.
+	Capabilities(ctx context.Context, userID string) (caps []string, found bool, err error)
+}
+
 // RateLimiter là bộ giới hạn tần suất của Gateway.
 //
 // Interface cho phép test dùng bộ giả lập trong bộ nhớ, không cần dựng Valkey.
@@ -49,6 +62,11 @@ type Handler struct {
 	tokens *TokenVerifier
 	limit  RateLimiter
 	store  TokenVersionStore
+	// caps là nơi đọc tập quyền hiệu lực của người gọi.
+	//
+	// Có thể nil: khi không cấu hình thì Gateway chỉ dựa vào claim `caps`
+	// trong token.
+	caps   CapabilityStore
 	logger *slog.Logger
 	m      *metrics.Metrics
 	// requireTokenVersion bật kiểm tra token_version trong Valkey.
@@ -82,6 +100,25 @@ func NewHandler(
 	requireTokenVersion bool,
 	trustedProxyHeader string,
 ) (*Handler, error) {
+	return NewHandlerWithCapabilities(router, tokens, limit, store, nil, logger, m,
+		requireTokenVersion, trustedProxyHeader)
+}
+
+// NewHandlerWithCapabilities tạo Handler có kèm nơi đọc quyền hiệu lực.
+//
+// `caps` có thể nil: khi không cấu hình thì Gateway chỉ dựa vào claim `caps`
+// trong access token làm phương án dự phòng.
+func NewHandlerWithCapabilities(
+	router *domain.Router,
+	tokens *TokenVerifier,
+	limit RateLimiter,
+	store TokenVersionStore,
+	caps CapabilityStore,
+	logger *slog.Logger,
+	m *metrics.Metrics,
+	requireTokenVersion bool,
+	trustedProxyHeader string,
+) (*Handler, error) {
 	if router == nil || tokens == nil || logger == nil {
 		return nil, errors.New("thiếu phụ thuộc cho lớp HTTP Gateway")
 	}
@@ -102,6 +139,7 @@ func NewHandler(
 		tokens:              tokens,
 		limit:               limit,
 		store:               store,
+		caps:                caps,
 		logger:              logger,
 		m:                   m,
 		requireTokenVersion: requireTokenVersion,
@@ -120,7 +158,7 @@ func NewHandler(
 // giới hạn tần suất áp theo địa chỉ IP. Đây là lớp phòng ngừa quan trọng nhất
 // với route công khai: đăng nhập Google là nơi dễ bị thử mật khẩu hàng loạt.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	route, err := h.router.Match(r.URL.Path)
+	route, err := h.router.Match(r.URL.Path, r.Method)
 	if err != nil {
 		writeProblem(w, http.StatusNotFound, "KHONG_TIM_THAY", "Không tìm thấy", "Đường dẫn không được hỗ trợ.")
 		return
@@ -131,7 +169,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, ok := bearerToken(r)
+	raw, ok := requestToken(r, route)
 	if !ok {
 		h.observeAuth("missing_token")
 		writeProblem(w, http.StatusUnauthorized, "CHUA_XAC_THUC", "Chưa xác thực", "Thiếu token đăng nhập.")
@@ -159,6 +197,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Route quản trị hệ thống chỉ nhận token của tài khoản System Admin, và
+	// ngược lại token quản trị không được gọi route nghiệp vụ.
+	//
+	// Token System Admin có issuer riêng, nằm ngoài cây tổ chức nghiệp vụ.
+	// Token của tài khoản nghiệp vụ bị từ chối ở đây, kể cả khi token đó
+	// hợp lệ và thuộc cổng Admin.
+	if err := route.CheckAdminToken(caller.Admin); err != nil {
+		h.observeAuth("admin_mismatch")
+		writeProblem(w, http.StatusForbidden, "KHONG_DU_QUYEN", "Không đủ quyền",
+			"Tài khoản của bạn không được phép dùng chức năng này.")
+		return
+	}
+
 	if h.requireTokenVersion && h.store != nil {
 		revoked, err := h.isRevoked(r.Context(), caller)
 		if err != nil {
@@ -174,8 +225,63 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Kiểm tra quyền theo route.
+	//
+	// Đây là lớp phòng thủ thứ hai sau việc ẩn menu ở giao diện: người dùng
+	// vẫn có thể gọi API bằng tay, nên Gateway phải tự chặn.
+	//
+	// Route quản trị hệ thống (RequireAdmin) không có quyền nghiệp vụ: tài
+	// khoản System Admin nằm ngoài cây tổ chức nên không bị kiểm tra này.
+	if len(route.RequiredCapabilities) > 0 && !caller.Admin {
+		caps, err := h.resolveCapabilities(r.Context(), caller)
+		if err != nil {
+			// Không đọc được nguồn quyền nào đáng tin thì cho phép đi tiếp:
+			// chặn nhầm người dùng hợp lệ tệ hơn là bỏ qua kiểm tra. An toàn
+			// dữ liệu vẫn do service phía sau đảm bảo.
+			h.logger.Warn("không xác định được quyền, cho phép request đi tiếp",
+				"request_id", requestIDFrom(r.Context()), "error", err)
+		} else if err := route.RequireCapability(caps); err != nil {
+			h.observeAuth("capability_denied")
+			h.logger.Info("từ chối request thiếu quyền",
+				"request_id", requestIDFrom(r.Context()),
+				"path", r.URL.Path,
+				"user_id", caller.UserID,
+				"required", route.RequiredCapabilities)
+			writeProblem(w, http.StatusForbidden, "KHONG_DU_QUYEN", "Không đủ quyền",
+				"Tài khoản của bạn không được phép dùng chức năng này.")
+			return
+		}
+	}
+
 	h.observeAuth("ok")
 	h.applyRateLimit(w, r, caller, route)
+}
+
+// resolveCapabilities lấy tập quyền hiệu lực của người gọi.
+//
+// Thứ tự nguồn:
+//  1. Bản sao trên Valkey (`gw:caps:<user_id>`) — nguồn chính, cập nhật
+//     tức thì khi Admin thay đổi quyền.
+//  2. Claim `caps` trong access token — phương án dự phòng khi bản sao
+//     không có (Valkey lỗi hoặc bản ghi đã hết hạn).
+//
+// Trả lỗi khi không nguồn nào có dữ liệu: Gateway khi đó cho phép request đi
+// tiếp thay vì chặn nhầm.
+func (h *Handler) resolveCapabilities(ctx context.Context, caller Caller) (domain.CapabilitySet, error) {
+	if h.caps != nil {
+		codes, found, err := h.caps.Capabilities(ctx, caller.UserID)
+		if err != nil {
+			return nil, fmt.Errorf("đọc bản sao quyền trên Valkey: %w", err)
+		}
+		if found {
+			return domain.NewCapabilitySet(codes), nil
+		}
+	}
+	// Phương án dự phòng: claim `caps` trong token.
+	if len(caller.Caps) > 0 {
+		return domain.NewCapabilitySet(caller.Caps), nil
+	}
+	return nil, errors.New("không có nguồn quyền nào để kiểm tra")
 }
 
 // applyRateLimit kiểm tra giới hạn tần suất rồi chuyển tiếp.
@@ -253,6 +359,11 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, route domain.R
 			req.Host = route.Upstream.Address
 			// Giữ lại header xác thực để service phía sau tự kiểm tra lại.
 			// BFF không thay thế được việc kiểm tra quyền của service nghiệp vụ.
+			//
+			// Với route WebSocket, token nằm trong header
+			// `Sec-WebSocket-Protocol`. Header này nằm ngoài dòng yêu cầu nên
+			// không bị ghi vào log của reverse proxy, và `ReverseProxy` giữ
+			// nguyên header của request gốc, nên không cần làm gì thêm.
 		},
 		Transport: h.transport,
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {

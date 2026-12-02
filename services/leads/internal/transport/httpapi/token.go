@@ -45,6 +45,14 @@ type TokenClaims struct {
 	OrgPath            string `json:"org_path"`
 	Level              int    `json:"level"`
 	DepartmentFunction string `json:"department_function"`
+	// Email là email đăng nhập, dùng cho nhật ký kiểm toán tầng 1.
+	Email string `json:"email"`
+	// Caps là danh sách mã quyền hiệu lực do IAM đặt vào token.
+	//
+	// IAM đã lọc danh sách này theo đủ ba tầng quyền (toàn cây, nút tổ chức,
+	// tài khoản) và đã áp dụng cơ chế khoá module. Service dùng danh sách này
+	// để chặn ở tầng service, không chỉ ở tầng edge.
+	Caps []string `json:"caps,omitempty"`
 }
 
 // ParseActor xác minh chữ ký, issuer, audience, hạn và trả người gọi. Mọi lỗi đều trả ErrSessionInvalid.
@@ -73,5 +81,22 @@ func (tv *TokenVerifier) ParseActor(raw string) (domain.Actor, error) {
 		OrgPath:            claims.OrgPath,
 		Level:              claims.Level,
 		DepartmentFunction: claims.DepartmentFunction,
+		Email:              claims.Email,
+		Capabilities:       capabilitiesFromClaims(claims.Caps),
 	}, nil
+}
+
+// capabilitiesFromClaims dựng tập quyền từ claim `caps`.
+//
+// Claim rỗng hoặc nil trả về nil: khi đó service không chặn thêm theo quyền,
+// chỉ dựa vào quy tắc cấp bậc và bộ phận.
+func capabilitiesFromClaims(codes []string) map[string]bool {
+	if len(codes) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(codes))
+	for _, c := range codes {
+		set[c] = true
+	}
+	return set
 }

@@ -91,6 +91,10 @@ type createLeadRequest struct {
 	SourceCode string         `json:"source_code"`
 	Status     string         `json:"status"`
 	Info       map[string]any `json:"info"`
+	// SourceID là mã nguồn data. Khi có, lead được gắn vào nguồn đó để động
+	// cơ phân bổ biết áp dụng chính sách nào, và số liệu phễu marketing đếm
+	// theo từng nguồn. Rỗng thì lead thuộc nguồn chung.
+	SourceID int64 `json:"source_id"`
 }
 
 // updateLeadRequest là body của PATCH /api/v1/leads/{id}. Trường không gửi thì giữ nguyên.

@@ -44,10 +44,52 @@ type TokenClaims struct {
 	Level              int    `json:"level"`
 	LevelCode          string `json:"level_code"`
 	DepartmentFunction string `json:"department_function"`
+	// TokenVersion là số thứ tự phiên tại thời điểm phát token.
+	//
+	// Gateway/BFF đọc claim này và so với giá trị đang hiệu lực trong Valkey.
+	// Token nào có claim nhỏ hơn giá trị hiệu lực đều bị từ chối — đây là cơ
+	// chế đá văng phiên khi nhân sự nghỉ việc (`yeucau.md` §5.4).
+	TokenVersion int64 `json:"token_version"`
+	// Email là email đăng nhập của tài khoản.
+	//
+	// Nhật ký kiểm toán tầng 1 cần biết ai đã gọi API. Nếu chỉ có `sub` (mã
+	// người dùng) thì người đọc nhật ký phải tra cứu bảng nhân sự mới hiểu
+	// được, nên claim này đưa sẵn email vào token.
+	Email string `json:"email"`
+	// Caps là danh sách mã quyền hiệu lực tại thời điểm phát token.
+	//
+	// Đây là phương án DỰ PHÒNG cho Gateway/BFF: khi không đọc được bản sao
+	// quyền trên Valkey (`gw:caps:<user_id>`), Gateway dùng claim này để
+	// kiểm tra quyền theo route.
+	//
+	// Vì sao cần phương án dự phòng: bản sao Valkey có thời gian sống giới
+	// hạn và Valkey có thể lỗi. Chặn nhầm người dùng hợp lệ tệ hơn là bỏ
+	// qua kiểm tra, nên khi không có nguồn nào đáng tin thì Gateway cho phép
+	// request đi tiếp và ghi cảnh báo.
+	//
+	// Quyền trong claim này đã được lọc theo đủ ba tầng: toàn cây, nút tổ
+	// chức và tài khoản. Module đang tắt thì các quyền hành động thuộc
+	// module đó không có trong danh sách.
+	Caps []string `json:"caps,omitempty"`
 }
 
 // Issue phát hành access token cho người dùng. Claim sub là user_id, kèm cây, cấp và nhánh tổ chức.
+//
+// Claim `token_version` được lấy từ hồ sơ. Giá trị này phải khớp với giá trị
+// IAM ghi trong PostgreSQL và bản sao trên Valkey, nếu không token sẽ bị từ chối.
 func (ti *TokenIssuer) Issue(user domain.User) (string, error) {
+	return ti.IssueWithCapabilities(user, nil)
+}
+
+// IssueWithCapabilities phát hành access token kèm danh sách quyền hiệu lực.
+//
+// `caps` là phương án DỰ PHÒNG cho Gateway/BFF khi không đọc được bản sao
+// quyền trên Valkey. Danh sách phải đã được lọc theo đủ ba tầng (toàn cây,
+// nút tổ chức, tài khoản) và đã áp dụng cơ chế khoá module.
+//
+// `caps` rỗng thì claim `caps` không được ghi vào token. Khi đó Gateway chỉ
+// dựa vào bản sao Valkey.
+func (ti *TokenIssuer) IssueWithCapabilities(user domain.User, caps []string) (string, error) {
 	now := ti.clock.Now()
 	claims := TokenClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -63,6 +105,9 @@ func (ti *TokenIssuer) Issue(user domain.User) (string, error) {
 		Level:              user.Level,
 		LevelCode:          user.LevelCode,
 		DepartmentFunction: user.DepartmentFunction,
+		TokenVersion:       user.TokenVersion,
+		Email:              user.Email,
+		Caps:               caps,
 	}
 	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(ti.secret)
 	if err != nil {

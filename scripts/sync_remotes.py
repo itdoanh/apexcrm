@@ -29,6 +29,9 @@ EXCLUDED_PATHS = [
     "AGENTS.md",
     "docs/PENDING-QUESTIONS.md",
     "docs/PENDING-QUESTIONS-DE-XUAT.md",
+    # Đặc tả gốc của hệ thống. Chỉ nằm ở remote itdoanh, không đẩy lên
+    # apexfintech.
+    "yeucau.md",
 ]
 
 SOURCE_BRANCH = "main"

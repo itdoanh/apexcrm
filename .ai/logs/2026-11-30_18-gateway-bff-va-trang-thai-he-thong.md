@@ -126,9 +126,10 @@ Bảng `outbox_audit_events` thuộc sở hữu của service Lead. Gateway khô
 | p6 | Cập nhật `.ai/skills/02-nhat-ky-phien.md` + `00-quy-trinh-lam-viec.md` + `AGENTS.md` + `.cursor/rules/apex-ai.mdc` | Xong |
 | p7 | Cập nhật `.ai/README.md` (bảng chỉ mục skill + sơ đồ + quy luật) | Xong |
 | p8 | Đồng bộ `docs/06-technology-stack.md` với thực tế mới | Xong |
-| p9 | Kiểm chứng: gofmt, vet, `go test -race`, compose config, docker build | Xong (xem mục 5) |
+| p9 | Kiểm chứng: gofmt, vet, `go test -race`, govulncheck, gitleaks, compose config, docker build | Xong (xem mục 5) |
 | p10 | Cập nhật skill 12 với trạng thái cuối cùng | Xong |
 | p11 | Hoàn thiện nhật ký | Xong |
+| p12 | Commit và đồng bộ 2 remote | Xong |
 
 ---
 
@@ -425,9 +426,44 @@ go build -trimpath -ldflags="-s -w" -o <đường dẫn> ./cmd/server
 **Lệnh:** thêm `GATEWAY_VALKEY_DB=1` và `GATEWAY_REQUIRE_TOKEN_VERSION=true` vào `infra/compose/.env` (file local, không commit).
 **Kết quả:** `git check-ignore -v infra/compose/.env` → `.gitignore:2:.env` — file bị ignore đúng như thiết kế.
 
----
+### Bước 19 — 19:05 — Soát lỗi theo skill 08 và commit
 
-## 5. Kiểm chứng
+**Suy nghĩ kỹ thuật (checklist A — soát lỗi tổng quát):**
+
+| Mục | Kết quả |
+|---|---|
+| `TODO`/`FIXME`/`XXX` | Không có |
+| Code chết, import thừa, biến không dùng | Đã phát hiện và xóa `ctxKeyCaller` (xem bước 16) |
+| `fmt.Print`/`println!`/`dbg!` | 2 chỗ trong `main.go`, thuộc đường dẫn `-healthcheck` — output CLI có chủ đích |
+| Hàm trả dữ liệu giả, `return nil, nil` | Không có |
+
+**Suy nghĩ kỹ thuật (checklist D — tiếng Việt và mã hoá):** lần đầu quét ký tự lỗi báo **16 file** có vấn đề. Điều tra kỹ thuật bằng cách liệt kê codepoint thực tế trong `route.go`: các ký tự bị bắt là `à` (U+00E0), `á` (U+00E1), `ô` (U+00F4), `ó` (U+00F3), `é` (U+00E9), `ê` (U+00EA), `ù` (U+00F9), `í` (U+00ED), `ì` (U+00EC) — **107 ký tự, tất cả đều là chữ tiếng Việt hợp lệ**. Regex `[ÃÆÄ]` khớp trên dải Latin-1 mà các ký tự này nằm trong đó.
+
+**Sửa cách kiểm tra:** dùng regex chặt hơn `Ã[\x80-\xBF]|Ä[\x80-\xBF]|Æ[\x80-\xBF]|�` — chỉ khớp khi ký tự Latin-1 đứng trước một byte tiếp tục, đúng dấu hiệu mojibake.
+**Kết quả:** `OK: khong co ky tu loi mo ma that`.
+
+**Suy nghĩ kỹ thuật (checklist E — bảo mật):**
+
+| Mục | Kết quả |
+|---|---|
+| Bí mật trong code/log/commit | `gitleaks` không phát hiện gì |
+| `.env` không được commit | `git check-ignore -v infra/compose/.env` → `.gitignore:2:.env` |
+| Không log PII, token, mật khẩu | Nhật ký tầng 1 chỉ ghi `actor_id`, `actor_type`, `actor_org_path`, `ip_address`, `user_agent`, `device_id`, `request_id`, `latency_ms`, `method`, `path`, `status`. Không ghi header, body, query, token |
+| Phụ thuộc mới đã kiểm tra | `govulncheck ./...` → `No vulnerabilities found`. Mọi phiên bản trong `go.mod` đều ghim cụ thể, không có `latest` |
+| Container không chạy quyền root | Dockerfile dùng `USER nonroot:nonroot` (giống các service Go khác) |
+| Ảnh Docker dùng phiên bản cố định | `golang:1.27.4-alpine`, `gcr.io/distroless/static-debian12:nonroot` — không dùng `latest` |
+
+**Suy nghĩ kỹ thuật (đường dẫn `X-Forwarded-For` là đầu vào không tin được):** Nginx là reverse proxy tin cậy, nên `GATEWAY_TRUSTED_PROXY_HEADER` chỉ được bật khi Gateway nằm sau proxy. Nếu bật mà Gateway lộ ra ngoài Internet, kẻ tấn công tự giả header để né rate limit theo IP. Vì vậy biến này **không** bật mặc định — compose chỉ bật vì Gateway chỉ nội bộ trong mạng Docker.
+
+**Lệnh:** `git add` (toàn bộ thay đổi, gồm `.ai/`, `.cursor/`, `AGENTS.md`)
+**Lệnh:** `git commit -F <file tạm UTF-8>` (theo skill 10, tránh lỗi mã hoá PowerShell)
+**Kết quả:** commit `ffeaf07` — `feat(gateway-bff): them tang edge Go cho xac thuc, gioi han tan suat va tach cong`. Working tree sạch.
+
+**Lệnh:** `python scripts/sync_remotes.py --dry-run` → `Cây đưa lên apexfintech: 305 file`.
+**Lệnh:** `python scripts/sync_remotes.py` → commit public `ab70bf8822`, đẩy `main:main` lên `itdoanh`, `public:main` lên `apexfintech`.
+**Kiểm chứng:** `git ls-tree -r --name-only apexfintech/main` → có đủ 19 file của `services/gateway-bff` + `infra/docker/gateway-bff/Dockerfile`, và **không** có `.ai/`, `.cursor/`, `AGENTS.md`.
+
+---
 
 ### 5.1 Đã chạy và PASS
 
@@ -440,7 +476,15 @@ go build -trimpath -ldflags="-s -w" -o <đường dẫn> ./cmd/server
 | `cd services/gateway-bff && go test -race ./...` | Tất cả PASS, không báo race |
 | `go test ./...` cho cả 4 service Go (`iam`, `leads`, `notify`, `gateway-bff`) | Tất cả PASS, không service nào FAIL |
 | `gitleaks detect --source . --no-banner --redact` | `52 commits scanned`, **`no leaks found`**, exit 0 |
+| `govulncheck ./...` (trong `services/gateway-bff`) | **`No vulnerabilities found`** |
 | `docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.app.yml config --quiet` | exit 0, cấu hình hợp lệ |
+| `go build -trimpath -ldflags="-s -w"` với `GOOS=linux CGO_ENABLED=0` | exit 0, binary Linux tĩnh **17.73 MB** (đúng lệnh build trong Dockerfile) |
+| Kiểm tra BOM + CRLF trên toàn bộ file mới và file đã sửa | `OK: tat ca file UTF-8 khong BOM, xuong dong LF` |
+| Kiểm tra ký tự lỗi mã hoá (`Ã`/`Ä`/`Æ`/`�`) | Không có — kết quả khớp là **dương giả** do ký tự tiếng Việt hợp lệ (`à`, `á`, `ô`) cũng nằm trong dải Latin-1 |
+| `grep` `TODO`/`FIXME`/`XXX` trong mã Gateway | Không có |
+| `grep` `fmt.Print`/`println!`/`dbg!` | Chỉ 2 chỗ trong `main.go`, thuộc đường dẫn lệnh `-healthcheck`, là output CLI có chủ đích |
+| `python scripts/sync_remotes.py --dry-run` | `Cây đưa lên apexfintech: 305 file (đã loại .ai, .cursor, AGENTS.md, docs/PENDING-QUESTIONS.md, docs/PENDING-QUESTIONS-DE-XUAT.md)` |
+| `python scripts/sync_remotes.py` | `Đã tạo commit public ab70bf8822`; `Đã đẩy main:main lên remote itdoanh`; `Đã đẩy public:main lên remote apexfintech` |
 
 ### 5.2 Chạy nền / thất bại do hạ tầng, không phải do code
 

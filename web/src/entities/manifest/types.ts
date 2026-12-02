@@ -20,13 +20,21 @@ export const CAPABILITY = {
   poolScopeConfigure: "pool.scope.configure",
   distributionConfigure: "distribution.configure",
   slaRuleConfigure: "sla.rule.configure",
+  statusRead: "status.read",
   hrManage: "hr.manage",
+  hrInviteCreate: "hr.invite.create",
+  hrApprove: "hr.approve",
+  hrPersonnelManage: "hr.personnel.manage",
+  customerRead: "customer.read",
+  customerConvert: "customer.convert",
   notificationPolicyConfigure: "notification.policy.configure",
   notificationPolicyManageSubordinates:
     "notification.policy.manage_subordinates",
   notificationBroadcast: "notification.broadcast",
   auditInspect: "audit.inspect",
   orgTreeManage: "org.tree.manage",
+  marketingManage: "marketing.manage",
+  policyManage: "policy.manage",
 } as const;
 
 export type Capability = (typeof CAPABILITY)[keyof typeof CAPABILITY];

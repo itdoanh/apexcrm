@@ -23,6 +23,45 @@ func (t *txStore) InsertLeadSource(ctx context.Context, src domain.LeadSource) (
 	return id, mapErr("thêm nguồn webhook", err)
 }
 
+// ListLeadSources đọc danh sách nguồn data đang hoạt động của một cây.
+//
+// `ownerOrgPath` rỗng nghĩa là không lọc theo nhánh (chỉ dùng cho cấp 1).
+func (t *txStore) ListLeadSources(ctx context.Context, treeID int64, ownerOrgPath string) ([]domain.LeadSource, error) {
+	query := `
+		SELECT id, tree_id, name, source_type, owner_user_id::text, owner_level,
+		       owner_org_node_id, owner_org_path::text, webhook_token, webhook_secret_enc,
+		       is_active, created_at
+		FROM lead_sources
+		WHERE tree_id = $1 AND is_active`
+	args := []any{treeID}
+	if ownerOrgPath != "" {
+		args = append(args, ownerOrgPath)
+		query += fmt.Sprintf(` AND owner_org_path <@ $%d::ltree`, len(args))
+	}
+	query += ` ORDER BY created_at DESC`
+
+	rows, err := t.tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr("đọc danh sách nguồn data", err)
+	}
+	defer rows.Close()
+
+	var out []domain.LeadSource
+	for rows.Next() {
+		var src domain.LeadSource
+		if err := rows.Scan(&src.ID, &src.TreeID, &src.Name, &src.SourceType, &src.OwnerUserID,
+			&src.OwnerLevel, &src.OwnerOrgNodeID, &src.OwnerOrgPath, &src.WebhookToken,
+			&src.WebhookSecretEnc, &src.IsActive, &src.CreatedAt); err != nil {
+			return nil, mapErr("quét danh sách nguồn data", err)
+		}
+		out = append(out, src)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr("duyệt danh sách nguồn data", err)
+	}
+	return out, nil
+}
+
 // GetLeadSourceByToken đọc nguồn đang hoạt động theo webhook token.
 func (t *txStore) GetLeadSourceByToken(ctx context.Context, token string) (domain.LeadSource, error) {
 	var src domain.LeadSource

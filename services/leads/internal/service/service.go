@@ -17,6 +17,21 @@ const (
 	maxPageSize     = 100
 	actionCreate    = "TAO_MOI"
 	actionUpdate    = "CAP_NHAT"
+
+	// maxBatchOrphanTransfer là số data treo tối đa được chuyển hàng loạt về
+	// kho trong một lần bàn giao.
+	//
+	// Giới hạn này bảo vệ transaction khỏi trở nên quá dài: mỗi data bàn giao
+	// ghi thêm một dòng lịch sử sở hữu, một dòng lịch sử thao tác, một dòng
+	// nhật ký bàn giao và một sự kiện outbox.
+	maxBatchOrphanTransfer = 500
+
+	// maxBatchHoldAssign là số data tối đa được chia từ hộp thư trong một lần.
+	//
+	// Mỗi data chia đi kèm một lần cập nhật lead, một dòng lịch sử sở hữu, một
+	// dòng lịch sử thao tác và hai sự kiện outbox (sự kiện nghiệp vụ và sự
+	// kiện kiểm toán). Giới hạn này giữ transaction đủ ngắn.
+	maxBatchHoldAssign = 200
 )
 
 // Service chứa các use case Lead. Mọi quyết định quyền nằm tại đây, không nằm ở transport.
@@ -26,6 +41,43 @@ type Service struct {
 	cipher  PhoneCipher
 	indexer PhoneIndexer
 	masker  crypto.Masker
+	// audit là reader nhật ký kiểm toán trên ClickHouse. Rỗng khi chưa cấu hình
+	// ClickHouse, thì endpoint tra cứu nhật ký trả lỗi rõ ràng thay vì im lặng.
+	audit AuditReader
+}
+
+// WithAuditReader gắn reader nhật ký kiểm toán vào service.
+//
+// Hàm này tách riêng khỏi `New` vì động cơ nhật ký là phụ thuộc tuỳ chọn:
+// service Lead vẫn chạy và phục vụ đầy đủ nghiệp vụ lead khi chưa có ClickHouse.
+func (s *Service) WithAuditReader(r AuditReader) *Service {
+	s.audit = r
+	return s
+}
+
+// QueryAuditLogs tra cứu nhật ký kiểm toán.
+//
+// Chỉ CEO, HR và bộ phận Vận hành được tra cứu (`docs/07` §7.7 mục 2).
+// Nhật ký là dữ liệu hệ thống nên không giới hạn theo nhánh cây.
+func (s *Service) QueryAuditLogs(ctx context.Context, actor domain.Actor, q AuditQuery) (AuditPage, error) {
+	if err := actor.Authorize(); err != nil {
+		return AuditPage{}, err
+	}
+	if !actor.CanInspectAudit() {
+		return AuditPage{}, fmt.Errorf("không đủ quyền tra cứu nhật ký kiểm toán: %w", domain.ErrForbidden)
+	}
+	if s.audit == nil {
+		return AuditPage{}, fmt.Errorf("động cơ nhật ký kiểm toán chưa được cấu hình: %w", domain.ErrForbidden)
+	}
+	items, err := s.audit.QueryAudit(ctx, q)
+	if err != nil {
+		return AuditPage{}, err
+	}
+	total, err := s.audit.CountAudit(ctx, q)
+	if err != nil {
+		return AuditPage{}, err
+	}
+	return AuditPage{Items: items, Total: total}, nil
 }
 
 // New tạo use case Lead. Thiếu bất kỳ phụ thuộc nào thì trả lỗi để không chạy với cấu hình thiếu.
@@ -48,8 +100,10 @@ type CreateInput struct {
 	Phone      string
 	AliasName  string
 	SourceCode string
-	Status     string
-	Info       map[string]any
+	// SourceID là mã nguồn data. 0 nghĩa là lead thuộc nguồn chung.
+	SourceID int64
+	Status   string
+	Info     map[string]any
 }
 
 // UpdateInput là dữ liệu sửa lead. Trường nil nghĩa là giữ nguyên. Info thay thế toàn bộ khi khác nil.
@@ -79,6 +133,9 @@ func (s *Service) CreateLead(ctx context.Context, actor domain.Actor, in CreateI
 	if err := actor.Authorize(); err != nil {
 		return LeadView{}, err
 	}
+	if err := requireCapability(actor, domain.CapabilityLeadCreate); err != nil {
+		return LeadView{}, err
+	}
 	phone, err := crypto.NormalizePhone(in.Phone)
 	if err != nil {
 		return LeadView{}, fmt.Errorf("%v: %w", err, domain.ErrInvalidInput)
@@ -90,6 +147,13 @@ func (s *Service) CreateLead(ctx context.Context, actor domain.Actor, in CreateI
 	source := strings.TrimSpace(in.SourceCode)
 	if err := domain.ValidateCode("mã nguồn", source); err != nil {
 		return LeadView{}, err
+	}
+	// Nguồn data chỉ dùng khi lớn hơn 0. Lead không gắn nguồn thì để NULL,
+	// động cơ phân bổ áp dụng chính sách chung của cây.
+	var sourceID *int64
+	if in.SourceID > 0 {
+		id := in.SourceID
+		sourceID = &id
 	}
 	status := strings.TrimSpace(in.Status)
 	if status == "" {
@@ -124,6 +188,7 @@ func (s *Service) CreateLead(ctx context.Context, actor domain.Actor, in CreateI
 		AliasName:       alias,
 		Info:            info,
 		SourceCode:      source,
+		SourceID:        sourceID,
 		Status:          status,
 		OwnerUserID:     actor.UserID,
 		OwnerOrgNodeID:  actor.OrgNodeID,
@@ -164,6 +229,13 @@ func (s *Service) GetLead(ctx context.Context, actor domain.Actor, id string) (L
 	if err := actor.Authorize(); err != nil {
 		return LeadView{}, err
 	}
+	if err := requireAnyCapability(actor,
+		domain.CapabilityLeadReadOwn,
+		domain.CapabilityLeadReadBranch,
+		domain.CapabilityLeadReadAll,
+	); err != nil {
+		return LeadView{}, err
+	}
 	if err := domain.ValidateID(id); err != nil {
 		return LeadView{}, err
 	}
@@ -197,6 +269,13 @@ func (s *Service) GetLead(ctx context.Context, actor domain.Actor, id string) (L
 // Danh sách chỉ trả SĐT đã che, kể cả với chủ lead.
 func (s *Service) ListLeads(ctx context.Context, actor domain.Actor, limit int, rawCursor string) (ListPage, error) {
 	if err := actor.Authorize(); err != nil {
+		return ListPage{}, err
+	}
+	if err := requireAnyCapability(actor,
+		domain.CapabilityLeadReadOwn,
+		domain.CapabilityLeadReadBranch,
+		domain.CapabilityLeadReadAll,
+	); err != nil {
 		return ListPage{}, err
 	}
 	if limit <= 0 {
@@ -246,6 +325,13 @@ func (s *Service) ListLeads(ctx context.Context, actor domain.Actor, limit int, 
 // Chỉ người trong phạm vi BOLA mới sửa được. Sự kiện lead_updated được ghi cùng transaction.
 func (s *Service) UpdateLead(ctx context.Context, actor domain.Actor, id string, in UpdateInput) (LeadView, error) {
 	if err := actor.Authorize(); err != nil {
+		return LeadView{}, err
+	}
+	if err := requireAnyCapability(actor,
+		domain.CapabilityLeadReadOwn,
+		domain.CapabilityLeadReadBranch,
+		domain.CapabilityLeadReadAll,
+	); err != nil {
 		return LeadView{}, err
 	}
 	if err := domain.ValidateID(id); err != nil {

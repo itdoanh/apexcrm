@@ -31,6 +31,25 @@ type Config struct {
 	PhoneMaskSuffix int
 	PhoneMask       string
 	KafkaBrokers    string
+	// PoolGRPCAddr là địa chỉ của động cơ kho số Rust (`apex-pool-rs`).
+	// Rỗng thì các endpoint kho số trả lỗi rõ ràng, còn phần còn lại của dịch
+	// vụ Lead vẫn chạy bình thường.
+	PoolGRPCAddr string
+	// ClickHouseURL là địa chỉ ClickHouse để tra cứu nhật ký kiểm toán.
+	// Rỗng thì Trình khám phá Nhật ký trả lỗi rõ ràng, còn phần còn lại của dịch
+	// vụ Lead vẫn chạy bình thường.
+	ClickHouseURL string
+	// ClickHouseUser và ClickHousePassword là tài khoản đọc nhật ký.
+	ClickHouseUser     string
+	ClickHousePassword string
+	// ClickHouseDatabase chứa bảng `audit_logs`.
+	ClickHouseDatabase string
+	// InternalToken là credential dùng chung với IAM để xác thực các endpoint
+	// quản trị nội bộ (đọc dữ liệu lead/hoa hồng xuyên cây cho System Admin).
+	//
+	// Rỗng thì các endpoint nội bộ trả 401 cho mọi request: không cấu hình
+	// credential thì không có đường nào vào được tầng quản trị.
+	InternalToken string
 }
 
 // Load đọc cấu hình qua hàm lookup (thường là os.Getenv). Thiếu biến bắt buộc hoặc sai định dạng thì trả lỗi tiếng Việt.
@@ -41,6 +60,17 @@ func Load(lookup func(string) string) (Config, error) {
 		JWTSecret:    lookup("LEADS_JWT_SECRET"),
 		KafkaBrokers: strings.TrimSpace(lookup("LEADS_KAFKA_BROKERS")),
 		PhoneMask:    lookup("LEADS_PHONE_MASK"),
+		PoolGRPCAddr: strings.TrimSpace(lookup("LEADS_POOL_GRPC_ADDR")),
+		// ClickHouse không phải phụ thuộc bắt buộc: dịch vụ Lead vẫn chạy đầy
+		// đủ nghiệp vụ lead khi thiếu cấu hình này.
+		ClickHouseURL:      strings.TrimSpace(lookup("AUDIT_CLICKHOUSE_URL")),
+		ClickHouseUser:     strings.TrimSpace(lookup("AUDIT_CLICKHOUSE_USER")),
+		ClickHousePassword: lookup("AUDIT_CLICKHOUSE_PASSWORD"),
+		ClickHouseDatabase: strings.TrimSpace(lookup("AUDIT_CLICKHOUSE_DATABASE")),
+		InternalToken:     strings.TrimSpace(lookup("LEADS_INTERNAL_TOKEN")),
+	}
+	if cfg.ClickHouseDatabase == "" {
+		cfg.ClickHouseDatabase = "audit"
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("thiếu biến môi trường LEADS_DATABASE_URL")

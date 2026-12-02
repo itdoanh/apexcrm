@@ -1,6 +1,6 @@
 # 07. FRONTEND, DESIGN SYSTEM & UI BLUEPRINT
 
-**Pham vi:** Giai doan 1 (Web App) - buoc chi tiet hoa Part 10 cua `yeucau.md`
+**Pham vi:** Giai doan 1 (Web App) - buoc chi tiet hoa Part 10 cua yêu cầu nghiệp vụ
 **Doi tuong:** Frontend Lead, UI Engineer, Product Designer, QA UI
 
 ---
@@ -767,7 +767,7 @@ duoc `lazy()` + `Suspense`, chi load khi mo man hinh tuong ung.
 
 ## 9. PHASE 3 READINESS (Messaging - Hooks da san)
 
-Theo `yeucau.md` §9.2, Frontend Phase 1 **phai** chu bi san:
+Theo yêu cầu nghiệp vụ §9.2, Frontend Phase 1 **phai** chu bi san:
 
 | Hook | Vi tri | Trang thai Phase 1 |
 |---|---|---|
@@ -808,7 +808,7 @@ Theo `yeucau.md` §9.2, Frontend Phase 1 **phai** chu bi san:
 
 **Version:** v1.0
 **Last Updated:** 28 Nov 2026
-**Status:** Bo sung cho `yeucau.md` Phan 10
+**Status:** Bo sung cho yêu cầu nghiệp vụ Phan 10
 
 
 

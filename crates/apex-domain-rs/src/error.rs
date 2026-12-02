@@ -21,4 +21,13 @@ pub enum DomainError {
 
     #[error("chính sách bị khóa bởi cấp trên (cấp {0} nằm trong danh sách khóa)")]
     ChinhSachBiKhoaBoiCapTren(u8),
+
+    #[error("không tìm thấy nút {0} trong cây tổ chức")]
+    NutKhongTonTai(i64),
+
+    #[error("không tìm thấy nút có đường dẫn {0} trong cây tổ chức")]
+    NutKhongTonTaiTheoDuongDan(String),
+
+    #[error("dòng chảy phân bổ vượt quá {0} bước, có thể chính sách cấu hình sai")]
+    DongChayQuaDai(usize),
 }

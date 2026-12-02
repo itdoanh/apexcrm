@@ -26,7 +26,12 @@ services:
       - "--storage.tsdb.retention.time=15d"
       - "--web.enable-lifecycle"
     ports:
-      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+      # Cong host la 9091, khong phai 9090.
+      #
+      # Cong 9090 tren host da duoc dung cho may chu gRPC cua dong co kho so
+      # (`POOL_GRPC_ADDR` mac dinh `127.0.0.1:9090`). Trong container,
+      # Prometheus van nghe 9090 — chi con cong host la duoc doi.
+      - "127.0.0.1:${PROMETHEUS_PORT:-9091}:9090"
     volumes:
       - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus

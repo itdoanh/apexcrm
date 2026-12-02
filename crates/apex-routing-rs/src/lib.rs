@@ -13,7 +13,7 @@ pub mod state;
 pub mod store;
 
 use apex_domain_rs::{
-    DistributionPolicy, DomainError, Level, OrgNode, RoutingMode, ScopedPolicy, SwrrState,
+    Buoc, DomainError, KetThucDongChay, Level, OrgNode, RoutingMode, ScopedPolicy, SwrrState,
     WeightedTarget, routing,
 };
 use redis::aio::MultiplexedConnection;
@@ -59,49 +59,330 @@ pub struct Actor<'a> {
     pub level: Level,
 }
 
-/// Chọn nút đích cho một lead qua toàn bộ quy trình: nạp dữ liệu, kiểm khóa,
-/// chọn chính sách, lọc đích hợp lệ, rồi SWRR với trạng thái lưu trên Valkey.
+/// Kết quả một lần điều phối dòng chảy phân bổ nhiều tầng.
 ///
-/// Chế độ `MANUAL` không dùng Valkey và trả `HoldForManual`.
+/// Dòng chảy bắt đầu từ nút của người tạo lead và đi xuống các cấp dưới.
+/// Ở mỗi cấp, chính sách của chính nút đó quyết định: bật tự động thì đẩy
+/// xuống tiếp, không bật thì giữ data ở hộp thư của cấp đó.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DongChay {
+    /// Các bước đã đi, từ trên xuống.
+    pub buoc: Vec<Buoc>,
+    /// Kết thúc dòng chảy.
+    pub ket_thuc: KetThucDongChay,
+}
+
+impl DongChay {
+    /// Nút cuối cùng data chạm tới.
+    pub fn nut_cuoi(&self) -> i64 {
+        match self.ket_thuc {
+            KetThucDongChay::DungLai { node_id, .. }
+            | KetThucDongChay::Het { node_id, .. } => node_id,
+        }
+    }
+
+    /// Data có dừng ở hộp thư thủ công không.
+    pub fn dung_o_hop_thu(&self) -> bool {
+        matches!(self.ket_thuc, KetThucDongChay::DungLai { .. })
+    }
+
+    /// Nút giữ hộp thư nếu data dừng lại, `None` nếu không.
+    pub fn nut_giu_hop_thu(&self) -> Option<i64> {
+        match self.ket_thuc {
+            KetThucDongChay::DungLai { node_id, .. } => Some(node_id),
+            KetThucDongChay::Het { .. } => None,
+        }
+    }
+
+    /// Số bước tự động đã đi (không tính bước dừng).
+    pub fn so_buoc_tu_dong(&self) -> usize {
+        self.buoc
+            .iter()
+            .filter(|b| matches!(b, Buoc::DayXuong { .. }))
+            .count()
+    }
+}
+
+/// Chọn nút đích cho một lead qua toàn bộ quy trình: nạp dữ liệu, kiểm khóa,
+/// rồi đi dòng chảy nhiều tầng từ nút hiện tại xuống các cấp dưới.
+///
+/// Hàm này thay thế hành vi một bước của hệ thống cũ. Trước đây lead được
+/// chọn tới **một** nút rồi dừng; nay dòng chảy đi từng cấp: cấp nào bật
+/// tự động chia thì lead tiếp tục được đẩy xuống, cấp nào không bật thì lead
+/// dừng lại ở đó và được giữ trong hộp thư của cấp đó.
+///
+/// Trạng thái SWRR được lưu **riêng cho từng cấp**, nên mỗi cấp quay vòng
+/// độc lập trong phạm vi nhánh của mình.
 pub async fn route(
     pool: &PgPool,
     valkey: &mut MultiplexedConnection,
     actor: Actor<'_>,
     source_id: i64,
-) -> Result<Decision, Error> {
+) -> Result<DongChay, Error> {
     let snap = store::load_tree(pool, actor.tree_id).await?;
-    let req = Request {
-        actor_path: actor.path,
-        actor_level: actor.level,
-        actor_node_id: actor.node_id,
-        source_id,
-        policies: &snap.policies,
-        nodes: &snap.nodes,
-    };
-
-    routing::check_locked_by_ancestor(req.policies, req.actor_path, req.actor_level, source_id)?;
-    let scoped = routing::effective_policy(req.policies, req.actor_path, source_id)
-        .ok_or(DomainError::KhongCoDichHopLe)?;
-    if scoped.policy.routing_mode == RoutingMode::Manual {
-        return decide(&req, None).map_err(Error::from);
-    }
-
-    let valid = routing::valid_targets(&snap.nodes, &scoped.scope_path, scoped.policy.target_level);
-    if valid.is_empty() {
-        return Err(DomainError::KhongCoDichHopLe.into());
-    }
-    let targets = swrr_targets(&snap, scoped, &valid)?;
-    let key = swrr_state_key(actor.tree_id, scoped, source_id);
-
-    state::pick_with_state(valkey, &key, &targets, |st| {
-        decide(&req, Some(st)).map_err(Error::from)
-    })
-    .await
+    route_tren_snap(&snap, valkey, actor, source_id).await
 }
 
-/// Dựng danh sách đích có trọng số cho SWRR. Chỉ giữ nút hợp lệ.
+/// Chạy dòng chảy trên ảnh chụp cây đã nạp. Tách riêng để kiểm thử được
+/// mà không cần cơ sở dữ liệu.
 ///
-/// `AUTO_WEIGHTED` lấy trọng số đã cấu hình và bỏ nút không có trọng số.
+/// Dòng chảy đi **từng cấp một**: mỗi bước chỉ xuống đúng một cấp, nên mọi
+/// cấp trên đường đi đều được quyền quyết định — cấp nào bật tự động thì lead
+/// tiếp tục đi xuống, cấp nào `MANUAL` thì lead dừng lại ở đó và được giữ trong
+/// hộp thư của cấp đó (`yeucau.md` §3.2.A).
+pub async fn route_tren_snap(
+    snap: &store::TreeSnapshot,
+    valkey: &mut MultiplexedConnection,
+    actor: Actor<'_>,
+    source_id: i64,
+) -> Result<DongChay, Error> {
+    routing::check_locked_by_ancestor(
+        &snap.policies,
+        actor.path,
+        actor.level,
+        source_id,
+    )?;
+
+    let mut buoc: Vec<Buoc> = Vec::new();
+
+    // Điểm vào của dòng chảy: nút cao nhất trên đường đi tới nút của người tạo
+    // lead có chính sách riêng. Thường là gốc cây (L1).
+    //
+    // Điểm này quan trọng cho nghiệp vụ: lead do nhân viên sâu trong cây tạo vẫn
+    // phải đi qua chính sách ở gốc, đúng dòng chảy `yeucau.md` §3.2.A.
+    let Some(entry) = routing::entry_point(&snap.policies, actor.path, source_id) else {
+        let cap = cap_cua_nut(&snap.nodes, actor.node_id)?;
+        return Ok(DongChay {
+            buoc,
+            ket_thuc: KetThucDongChay::Het {
+                node_id: actor.node_id,
+                cap,
+            },
+        });
+    };
+
+    let mut path = entry.scope_path.clone();
+    let mut node_id = snap
+        .nodes
+        .iter()
+        .find(|n| n.path == path)
+        .map(|n| n.id)
+        .ok_or(Error::NutKhongTonTai(actor.node_id))?;
+
+    // Trần của dòng chảy được tính **theo từng bước**, dựa trên đường dẫn
+    // hiện tại của dòng chảy — không phải đường dẫn của người tạo lead.
+    //
+    // Lý do: dòng chảy đi xuống theo **nhánh được chọn**, mà nhánh đó chỉ
+    // biết được lúc chạy. Nếu lấy trần từ đường dẫn người tạo lead thì có
+    // thể lấy nhầm trần của một nhánh khác trong cây.
+    //
+    // Trần là cấp sâu nhất trong số các `target_level` trên đường đi hiện tại.
+    // Nhờ vậy một chính sách ở gốc với `target_level` thấp không chặn được các
+    // chính sách sâu hơn — mỗi cấp trên đường đi đều có quyền quyết định.
+    let mut cap_tran = routing::cap_tran_cua_duong_dien(&snap.policies, &path, source_id)
+        .unwrap_or(entry.policy.target_level);
+
+    loop {
+        if buoc.len() >= routing::MAX_BUOC {
+            return Err(DomainError::DongChayQuaDai(routing::MAX_BUOC).into());
+        }
+
+        // Chính sách của nút hiện tại. Nếu nút không có chính sách riêng thì
+        // kế thừa từ tổ tiên gần nhất, để cây chỉ cấu hình ở gốc vẫn chạy.
+        let scoped = match routing::policy_for_cascade(&snap.policies, &path, source_id) {
+            routing::ChinhSach::KhongCo => {
+                // Không có chính sách nào: data không biết đi đâu, dừng lại.
+                let cap = cap_cua_nut(&snap.nodes, node_id)?;
+                return Ok(DongChay {
+                    buoc,
+                    ket_thuc: KetThucDongChay::Het { node_id, cap },
+                });
+            }
+            routing::ChinhSach::Co(p) => p,
+        };
+
+        // Chế độ thủ công: giữ data ở hộp thư của nút CÓ chính sách này.
+        // Đây là nút giữ hộp thư, không phải nút của người tạo lead.
+        if scoped.policy.routing_mode == RoutingMode::Manual {
+            let cap = cap_cua_nut(&snap.nodes, node_id)?;
+            buoc.push(Buoc::DungLai { node_id, cap });
+            return Ok(DongChay {
+                buoc,
+                ket_thuc: KetThucDongChay::DungLai { node_id, cap },
+            });
+        }
+
+        let cap_hien_tai = cap_cua_nut(&snap.nodes, node_id)?;
+
+        // Đã tới trần của dòng chảy: data nằm ở cấp đích, cấp đó tự chia tiếp
+        // theo chính sách của mình.
+        if cap_hien_tai >= cap_tran {
+            buoc.push(Buoc::KetThuc {
+                node_id,
+                cap: cap_hien_tai,
+            });
+            return Ok(DongChay {
+                buoc,
+                ket_thuc: KetThucDongChay::Het {
+                    node_id,
+                    cap: cap_hien_tai,
+                },
+            });
+        }
+
+        // Chế độ có trọng số: người dùng đã chỉ đích rõ ràng, nên đi thẳng tới
+        // đích đó.
+        //
+        // `AUTO_WEIGHTED` khác `AUTO_ROUND_ROBIN`: danh sách đích được cấu
+        // hình tường minh trong `distribution_policy_targets`, thường nằm ở
+        // cấp sâu hơn cấp kế tiếp. Việc đi từng cấp một ở đây sẽ không có
+        // đích ở cấp kế tiếp và dòng chảy dừng sai — nên đi thẳng tới đích
+        // đã cấu hình.
+        if scoped.policy.routing_mode == RoutingMode::AutoWeighted {
+            let dich_da_cau_hinh = swrr_targets_cho_phep_rong(snap, scoped);
+            if !dich_da_cau_hinh.is_empty() {
+                let den_nut = state::pick_with_state(valkey, &key_swrr(actor.tree_id, node_id, source_id), &dich_da_cau_hinh, |st| {
+                    Ok::<i64, Error>(st.next_target())
+                })
+                .await?;
+                let Some(node_dich) = snap.nodes.iter().find(|n| n.id == den_nut) else {
+                    return Err(DomainError::KhongCoDichHopLe.into());
+                };
+                // Đích phải nằm trong cây con của nút hiện tại và phải đi xuống
+                // (không được đi ngược lên tổ tiên).
+                if node_dich.level <= cap_hien_tai
+                    || !routing::is_ancestor_or_self(&path, &node_dich.path)
+                {
+                    return Err(DomainError::KhongCoDichHopLe.into());
+                }
+                buoc.push(Buoc::DayXuong {
+                    tu_nut: node_id,
+                    den_nut,
+                    cap_nhan: node_dich.level,
+                });
+                path = node_dich.path.clone();
+                node_id = den_nut;
+                if let Some(tran_moi) =
+                    routing::cap_tran_cua_duong_dien(&snap.policies, &path, source_id)
+                {
+                    if tran_moi > cap_tran {
+                        cap_tran = tran_moi;
+                    }
+                }
+                continue;
+            }
+        }
+
+        // Chế độ tự động: chọn nút đích ở cấp KẾ TIẾP trong cây con.
+        let cap_tiep = match Level::new(cap_hien_tai.value().saturating_add(1)) {
+            Ok(c) => c,
+            Err(_) => {
+                // Đã ở cấp cao nhất: không đi được đâu nữa.
+                buoc.push(Buoc::KetThuc {
+                    node_id,
+                    cap: cap_hien_tai,
+                });
+                return Ok(DongChay {
+                    buoc,
+                    ket_thuc: KetThucDongChay::Het {
+                        node_id,
+                        cap: cap_hien_tai,
+                    },
+                });
+            }
+        };
+
+        let valid = routing::cascade_targets(&snap.nodes, &path, cap_tiep);
+        if valid.is_empty() {
+            buoc.push(Buoc::KetThuc {
+                node_id,
+                cap: cap_hien_tai,
+            });
+            return Ok(DongChay {
+                buoc,
+                ket_thuc: KetThucDongChay::Het {
+                    node_id,
+                    cap: cap_hien_tai,
+                },
+            });
+        }
+
+        let targets = swrr_targets(snap, scoped, &valid)?;
+        // Khoá trạng thái theo nút **hiện tại**, để mỗi cấp có con trỏ quay
+        // vòng riêng. Nếu dùng nút phạm vi của chính sách (kế thừa xuống mọi
+        // cấp con) thì các cấp sẽ chung con trỏ và phân bổ không còn đều.
+        let key = key_swrr(actor.tree_id, node_id, source_id);
+        let den_nut = state::pick_with_state(valkey, &key, &targets, |st| {
+            Ok::<i64, Error>(st.next_target())
+        })
+        .await?;
+
+        // Nút đích phải thuộc cây con của nút hiện tại và đúng cấp kế tiếp.
+        let Some(node_dich) = snap.nodes.iter().find(|n| n.id == den_nut) else {
+            return Err(DomainError::KhongCoDichHopLe.into());
+        };
+        if node_dich.level != cap_tiep || !routing::is_ancestor_or_self(&path, &node_dich.path) {
+            return Err(DomainError::KhongCoDichHopLe.into());
+        }
+
+        buoc.push(Buoc::DayXuong {
+            tu_nut: node_id,
+            den_nut,
+            cap_nhan: cap_tiep,
+        });
+
+        // Đi tiếp xuống nút vừa chọn.
+        path = node_dich.path.clone();
+        node_id = den_nut;
+
+        // Tính lại trần theo nhánh mới: nhánh đi xuống có thể có chính sách
+        // riêng với `target_level` sâu hơn (hoặc nông hơn) so với nhánh cũ.
+        if let Some(tran_moi) = routing::cap_tran_cua_duong_dien(&snap.policies, &path, source_id) {
+            // Trần chỉ được nới ra (đi sâu hơn), không được siết lại — nếu
+            // không, một chính sách ở cấp sâu có `target_level` nhỏ sẽ chặn
+            // dòng chảy trước khi tới được cấp đó.
+            if tran_moi > cap_tran {
+                cap_tran = tran_moi;
+            }
+        }
+    }
+}
+
+/// Cấp của một nút theo ảnh chụp cây.
+fn cap_cua_nut(nodes: &[OrgNode], node_id: i64) -> Result<Level, Error> {
+    nodes
+        .iter()
+        .find(|n| n.id == node_id)
+        .map(|n| n.level)
+        .ok_or(Error::NutKhongTonTai(node_id))
+}
+
+/// Dựng danh sách đích có trọng số cho SWRR, cho phép trả về rỗng.
+///
+/// Dùng cho chế độ `AUTO_WEIGHTED` ở bước kiểm tra trước: cần biết chính
+/// sách có cấu hình đích hay không mà chưa muốn báo lỗi khi danh sách rỗng.
+fn swrr_targets_cho_phep_rong(
+    snap: &store::TreeSnapshot,
+    scoped: &ScopedPolicy,
+) -> Vec<WeightedTarget> {
+    let configured = snap
+        .weights
+        .get(&(scoped.scope_node_id, scoped.source_id))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    configured
+        .iter()
+        .filter(|(_, weight)| *weight > 0)
+        .map(|&(node_id, weight)| WeightedTarget { node_id, weight })
+        .collect()
+}
+
+/// Dựng danh sách đích có trọng số cho SWRR.
+///
+/// `AUTO_WEIGHTED` lấy trọng số đã cấu hình. `valid` rỗng nghĩa là lấy **toàn
+/// bộ** đích đã cấu hình (dùng khi chính sách chỉ định rõ đích, không cần lọc
+/// theo cấp kế tiếp). `valid` khác rỗng thì lọc theo danh sách đích hợp lệ.
+///
 /// Các chế độ còn lại chia đều với trọng số 1.
 fn swrr_targets(
     snap: &store::TreeSnapshot,
@@ -117,7 +398,9 @@ fn swrr_targets(
                 .unwrap_or(&[]);
             configured
                 .iter()
-                .filter(|(node_id, weight)| *weight > 0 && valid.contains(node_id))
+                .filter(|(node_id, weight)| {
+                    *weight > 0 && (valid.is_empty() || valid.contains(node_id))
+                })
                 .map(|&(node_id, weight)| WeightedTarget { node_id, weight })
                 .collect()
         }
@@ -132,24 +415,54 @@ fn swrr_targets(
     Ok(targets)
 }
 
-/// Khóa Valkey của trạng thái SWRR, theo cây, nút phạm vi và nguồn.
-fn swrr_state_key(tree_id: i64, scoped: &ScopedPolicy, source_id: i64) -> String {
-    let nguon = scoped
-        .source_id
-        .map_or_else(|| "ALL".to_owned(), |id| id.to_string());
+/// Khóa Valkey của trạng thái SWRR, theo cây, **nút đang phân bổ**, và nguồn.
+///
+/// Mỗi cấp trong dòng chảy có một danh sách đích riêng, nên trạng thái quay
+/// vòng của mỗi cấp phải độc lập. Vì vậy khoá theo **nút hiện tại** (nơi
+/// đang chọn đích), không theo nút phạm vi của chính sách — một chính sách ở
+/// gốc được kế thừa xuống mọi cấp con, nếu dùng nút phạm vi thì các cấp sẽ
+/// dùng chung một con trỏ và mỗi lần đẩy xuống lại làm con trỏ nhảy thêm
+/// một vòng, khiến phân bổ không còn đều.
+///
+/// Khóa dùng nguồn **hiệu lực** (nguồn thật của lead), không phải nguồn
+/// gắn với chính sách, để hai chính sách cùng nút — một theo nguồn cụ thể và
+/// một theo mọi nguồn — không đụng trạng thái của nhau.
+fn swrr_state_key(tree_id: i64, node_id_hien_tai: i64, source_id: i64) -> String {
     format!(
-        "apex:dist:swrr:{tree_id}:{}:{nguon}:{source_id}",
-        scoped.scope_node_id
+        "apex:dist:swrr:{tree_id}:{node_id_hien_tai}:{source_id}",
     )
 }
 
+/// Tên gọi ngắn cho khoá trạng thái SWRR, dùng tại chỗ.
+fn key_swrr(tree_id: i64, node_id_hien_tai: i64, source_id: i64) -> String {
+    swrr_state_key(tree_id, node_id_hien_tai, source_id)
+}
+
 /// Kết quả một quyết định phân bổ.
+///
+/// Kiểu này là **tóm tắt** của dòng chảy nhiều tầng, dùng bởi tầng trên và
+/// các bài kiểm thử cũ. Luồng đầy đủ nằm ở [`DongChay`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// Gán trực tiếp cho một nút đích.
+    /// Gán cho một nút đích. Nút này là nút nhận cuối cùng, người nhận là
+    /// quản lý trực tiếp của nút đó.
     Assign { node_id: i64 },
-    /// Giữ lại tại hộp chờ của cấp đang xử lý (chế độ thủ công).
+    /// Giữ lại tại hộp thư của cấp đang xử lý (chế độ thủ công).
+    ///
+    /// `holder_node_id` là nút **có chính sách thủ công** — tức là nút giữ
+    /// hộp thư — chứ không phải nút của người tạo lead.
     HoldForManual { holder_node_id: i64 },
+}
+
+impl From<&DongChay> for Decision {
+    fn from(dong: &DongChay) -> Self {
+        match dong.ket_thuc {
+            KetThucDongChay::DungLai { node_id, .. } => {
+                Decision::HoldForManual { holder_node_id: node_id }
+            }
+            KetThucDongChay::Het { node_id, .. } => Decision::Assign { node_id },
+        }
+    }
 }
 
 /// Đầu vào của một quyết định phân bổ.
@@ -162,52 +475,15 @@ pub struct Request<'a> {
     pub nodes: &'a [OrgNode],
 }
 
-/// Chọn đích cho một lead.
+/// Danh sách đích hợp lệ cho chính sách áp dụng tại nút hiện tại, sắp theo `id`.
 ///
-/// `state` là con trỏ SWRR của chính sách đang áp dụng, dựng từ đúng danh sách
-/// đích trả về bởi `plan_targets`. Chế độ `AutoRoundRobin` dùng trọng số bằng 1
-/// cho mọi đích. Chế độ `AutoWeighted` dùng trọng số trong `weights`.
-///
-/// Trả `KhongCoDichHopLe` nếu không có đích hợp lệ hoặc thiếu con trỏ.
-pub fn decide(req: &Request<'_>, state: Option<&mut SwrrState>) -> Result<Decision, DomainError> {
-    routing::check_locked_by_ancestor(
-        req.policies,
-        req.actor_path,
-        req.actor_level,
-        req.source_id,
-    )?;
-
-    let scoped = routing::effective_policy(req.policies, req.actor_path, req.source_id)
-        .ok_or(DomainError::KhongCoDichHopLe)?;
-    let policy: &DistributionPolicy = &scoped.policy;
-
-    match policy.routing_mode {
-        RoutingMode::Manual => Ok(Decision::HoldForManual {
-            holder_node_id: req.actor_node_id,
-        }),
-        RoutingMode::AutoRoundRobin
-        | RoutingMode::AutoWeighted
-        | RoutingMode::DirectPassthrough => {
-            let valid = routing::valid_targets(req.nodes, &scoped.scope_path, policy.target_level);
-            if valid.is_empty() {
-                return Err(DomainError::KhongCoDichHopLe);
-            }
-            let st = state.ok_or(DomainError::KhongCoDichHopLe)?;
-            // Con trỏ phải được dựng từ đúng danh sách đích hợp lệ hiện tại.
-            // Nếu cây đã đổi (nút bị khóa hoặc đổi cấp), trạng thái đã lỗi thời.
-            let node_id = st.next_target();
-            if !valid.contains(&node_id) {
-                return Err(DomainError::KhongCoDichHopLe);
-            }
-            Ok(Decision::Assign { node_id })
-        }
-    }
-}
-
-/// Danh sách đích hợp lệ cho một chính sách, sắp theo `id`.
+/// Dùng chính sách **gắn tại nút** (`policy_for_cascade`) thay vì chính sách
+/// sâu nhất trên đường đi, để khớp với dòng chảy nhiều tầng.
 pub fn plan_targets(req: &Request<'_>) -> Result<Vec<i64>, DomainError> {
-    let scoped = routing::effective_policy(req.policies, req.actor_path, req.source_id)
-        .ok_or(DomainError::KhongCoDichHopLe)?;
+    let scoped = match routing::policy_for_cascade(req.policies, req.actor_path, req.source_id) {
+        routing::ChinhSach::KhongCo => return Err(DomainError::KhongCoDichHopLe),
+        routing::ChinhSach::Co(p) => p,
+    };
     let targets = routing::valid_targets(req.nodes, &scoped.scope_path, scoped.policy.target_level);
     if targets.is_empty() {
         return Err(DomainError::KhongCoDichHopLe);
@@ -267,6 +543,7 @@ mod tests {
     /// Cây: t1 (CEO) -> d2 (GĐ Khối) -> b3 (Ban) -> nhóm 5 (Sale) 10, 11, 12.
     fn cay() -> Vec<OrgNode> {
         vec![
+            node(3, "t1.d2.b3", 3),
             node(10, "t1.d2.b3.g5a", 5),
             node(11, "t1.d2.b3.g5b", 5),
             node(12, "t1.d2.b3.g5c", 5),
@@ -280,6 +557,28 @@ mod tests {
             source_id: None,
             policy: p,
         }
+    }
+
+    /// Cây đầy đủ 5 cấp: t1 -> d2 -> b3 -> p4 -> g5.
+    fn cay_da_cap() -> Vec<OrgNode> {
+        vec![
+            node(1, "t1", 1),
+            node(2, "t1.d2", 2),
+            node(3, "t1.d2.b3", 3),
+            node(4, "t1.d2.b3.p4", 4),
+            node(5, "t1.d2.b3.p4.g5", 5),
+        ]
+    }
+
+    /// Chạy dòng chảy trên cây cho trước với bộ chọn giả lập (luôn chọn đầu tiên).
+    fn chay(
+        nodes: &[OrgNode],
+        policies: &[ScopedPolicy],
+        path: &str,
+        node_id: i64,
+    ) -> Result<(Vec<Buoc>, KetThucDongChay), DomainError> {
+        let mut chon = apex_domain_rs::routing::ChonDauTien;
+        apex_domain_rs::routing::cascade(policies, nodes, path, node_id, 1, &mut chon)
     }
 
     #[test]
@@ -302,10 +601,8 @@ mod tests {
         let mut st = uniform_state(&ids).unwrap();
         let mut dem = std::collections::HashMap::new();
         for _ in 0..30 {
-            match decide(&req, Some(&mut st)).unwrap() {
-                Decision::Assign { node_id } => *dem.entry(node_id).or_insert(0u32) += 1,
-                other => panic!("kỳ vọng Assign, nhận {other:?}"),
-            }
+            let node_id = st.next_target();
+            *dem.entry(node_id).or_insert(0u32) += 1;
         }
         assert_eq!(dem.get(&10), Some(&10));
         assert_eq!(dem.get(&11), Some(&10));
@@ -316,39 +613,128 @@ mod tests {
     fn che_do_thu_cong_giu_lai_o_hop_cho() {
         let nodes = cay();
         let policies = vec![scoped("t1.d2.b3", 3, policy(RoutingMode::Manual, 5, &[]))];
-        let req = Request {
-            actor_path: "t1.d2.b3",
-            actor_level: lv(3),
-            actor_node_id: 3,
-            source_id: 1,
-            policies: &policies,
-            nodes: &nodes,
-        };
+        let (buoc, ket_thuc) = chay(&nodes, &policies, "t1.d2.b3", 3).unwrap();
         assert_eq!(
-            decide(&req, None),
-            Ok(Decision::HoldForManual { holder_node_id: 3 })
+            ket_thuc,
+            KetThucDongChay::DungLai { node_id: 3, cap: lv(3) }
+        );
+        assert_eq!(buoc, vec![Buoc::DungLai { node_id: 3, cap: lv(3) }]);
+    }
+
+    /// Chế độ thủ công ở một cấp giữ data ở đúng cấp đó, không phải nút người tạo.
+    ///
+    /// Đây là điểm khác biệt căn bản so với hệ thống cũ: trước đây data luôn
+    /// dừng ở nút của người tạo lead.
+    #[test]
+    fn che_do_thu_cong_o_cap_giua_giu_data_dung_cap_do() {
+        let nodes = cay_da_cap();
+        // CEO đẩy xuống L2, GĐ Khối (L2) bật thủ công.
+        let policies = vec![
+            scoped("t1", 1, policy(RoutingMode::AutoRoundRobin, 2, &[])),
+            scoped("t1.d2", 2, policy(RoutingMode::Manual, 3, &[])),
+        ];
+        // Lead do nhân viên L5 tạo, nhưng dòng chảy bắt đầu từ nút của người tạo.
+        let (buoc, ket_thuc) = chay(&nodes, &policies, "t1.d2.b3.p4.g5", 5).unwrap();
+        assert_eq!(
+            ket_thuc,
+            KetThucDongChay::DungLai { node_id: 2, cap: lv(2) }
+        );
+        // Data dừng ở L2, không phải ở nút của người tạo.
+        assert!(matches!(buoc.last(), Some(Buoc::DungLai { node_id: 2, .. })));
+    }
+
+    /// Cấp bật tự động thì data được đẩy xuống tiếp, dừng ở cấp không bật.
+    #[test]
+    fn duong_chay_xuong_duoc_nhieu_cap() {
+        let nodes = cay_da_cap();
+        let policies = vec![
+            scoped("t1", 1, policy(RoutingMode::AutoRoundRobin, 2, &[])),
+            scoped("t1.d2", 2, policy(RoutingMode::AutoRoundRobin, 3, &[])),
+            scoped("t1.d2.b3", 3, policy(RoutingMode::Manual, 4, &[])),
+        ];
+        let (buoc, ket_thuc) = chay(&nodes, &policies, "t1", 1).unwrap();
+        assert_eq!(
+            ket_thuc,
+            KetThucDongChay::DungLai { node_id: 3, cap: lv(3) }
+        );
+        // Hai bước đẩy xuống (t1 -> t1.d2 -> t1.d2.b3) rồi dừng.
+        let buoc_day = buoc
+            .iter()
+            .filter(|b| matches!(b, Buoc::DayXuong { .. }))
+            .count();
+        assert_eq!(buoc_day, 2);
+    }
+
+    /// Dòng chảy đi hết cây thì giao cho quản lý trực tiếp của nút cuối.
+    #[test]
+    fn diem_cuoi_cay_keo_duoc_chu_so_huu() {
+        let nodes = cay_da_cap();
+        let policies = vec![
+            scoped("t1", 1, policy(RoutingMode::AutoRoundRobin, 2, &[])),
+            scoped("t1.d2", 2, policy(RoutingMode::AutoRoundRobin, 3, &[])),
+            scoped("t1.d2.b3", 3, policy(RoutingMode::AutoRoundRobin, 4, &[])),
+            scoped("t1.d2.b3.p4", 4, policy(RoutingMode::AutoRoundRobin, 5, &[])),
+        ];
+        let (buoc, ket_thuc) = chay(&nodes, &policies, "t1", 1).unwrap();
+        // Nút cuối là nhóm L5, không còn nút con cấp 6 nên dòng chảy dừng.
+        assert_eq!(ket_thuc, KetThucDongChay::Het { node_id: 5, cap: lv(5) });
+        assert!(matches!(buoc.last(), Some(Buoc::KetThuc { node_id: 5, .. })));
+    }
+
+    /// Chính sách ở tổ tiên được kế thừa khi nút hiện tại không có chính sách riêng.
+    ///
+    /// Đồng thời kiểm tra điểm vào: dòng chảy bắt đầu từ nút CÓ chính sách
+    /// (gốc cây, node 1) chứ không phải từ nút người tạo lead đứng.
+    ///
+    /// Dòng chảy đi **từng cấp một**, nên một chính sách duy nhất ở gốc vẫn dẫn
+    /// lead qua L2 → L3 → L4 → L5, mỗi cấp một bước. Nhờ vậy mọi cấp trên
+    /// đường đi đều có cơ hội giữ data lại (`MANUAL`) nếu có chính sách riêng.
+    #[test]
+    fn chinh_sach_to_tien_duoc_ke_thua() {
+        let nodes = cay_da_cap();
+        let policies = vec![scoped("t1", 1, policy(RoutingMode::AutoRoundRobin, 5, &[]))];
+        // Người tạo lead đứng ở L3, nhưng dòng chảy bắt đầu ở gốc L1.
+        let (buoc, ket_thuc) = chay(&nodes, &policies, "t1.d2.b3", 3).unwrap();
+        assert_eq!(ket_thuc, KetThucDongChay::Het { node_id: 5, cap: lv(5) });
+        assert_eq!(
+            buoc,
+            vec![
+                Buoc::DayXuong {
+                    tu_nut: 1,
+                    den_nut: 2,
+                    cap_nhan: lv(2)
+                },
+                Buoc::DayXuong {
+                    tu_nut: 2,
+                    den_nut: 3,
+                    cap_nhan: lv(3)
+                },
+                Buoc::DayXuong {
+                    tu_nut: 3,
+                    den_nut: 4,
+                    cap_nhan: lv(4)
+                },
+                Buoc::DayXuong {
+                    tu_nut: 4,
+                    den_nut: 5,
+                    cap_nhan: lv(5)
+                },
+                Buoc::KetThuc {
+                    node_id: 5,
+                    cap: lv(5)
+                },
+            ]
         );
     }
 
     #[test]
     fn khoa_cap_tren_chan_quyet_dinh() {
-        let nodes = cay();
         let policies = vec![
             scoped("t1.d2", 2, policy(RoutingMode::AutoRoundRobin, 5, &[3])),
             scoped("t1.d2.b3", 3, policy(RoutingMode::AutoRoundRobin, 5, &[])),
         ];
-        let req = Request {
-            actor_path: "t1.d2.b3",
-            actor_level: lv(3),
-            actor_node_id: 3,
-            source_id: 1,
-            policies: &policies,
-            nodes: &nodes,
-        };
-        assert_eq!(
-            decide(&req, None),
-            Err(DomainError::ChinhSachBiKhoaBoiCapTren(3))
-        );
+        let err = routing::check_locked_by_ancestor(&policies, "t1.d2.b3", lv(3), 1);
+        assert_eq!(err, Err(DomainError::ChinhSachBiKhoaBoiCapTren(3)));
     }
 
     #[test]
@@ -367,59 +753,16 @@ mod tests {
             policies: &policies,
             nodes: &nodes,
         };
-        let mut st = uniform_state(&[10]).unwrap();
-        assert_eq!(
-            decide(&req, Some(&mut st)),
-            Err(DomainError::KhongCoDichHopLe)
-        );
-    }
-
-    #[test]
-    fn con_tro_loi_thoi_bi_phat_hien() {
-        let nodes = cay();
-        let policies = vec![scoped(
-            "t1.d2.b3",
-            3,
-            policy(RoutingMode::AutoRoundRobin, 5, &[]),
-        )];
-        let req = Request {
-            actor_path: "t1.d2.b3",
-            actor_level: lv(3),
-            actor_node_id: 3,
-            source_id: 1,
-            policies: &policies,
-            nodes: &nodes,
-        };
-        // Con trỏ dựng từ nút 99 không có trong cây hiện tại.
-        let mut st = uniform_state(&[99]).unwrap();
-        assert_eq!(
-            decide(&req, Some(&mut st)),
-            Err(DomainError::KhongCoDichHopLe)
-        );
+        assert_eq!(plan_targets(&req), Err(DomainError::KhongCoDichHopLe));
     }
 
     #[test]
     fn trong_so_1_2_3_dung_ti_le() {
-        let nodes = cay();
-        let policies = vec![scoped(
-            "t1.d2.b3",
-            3,
-            policy(RoutingMode::AutoWeighted, 5, &[]),
-        )];
-        let req = Request {
-            actor_path: "t1.d2.b3",
-            actor_level: lv(3),
-            actor_node_id: 3,
-            source_id: 1,
-            policies: &policies,
-            nodes: &nodes,
-        };
         let mut st = weighted_state(&[(10, 1), (11, 2), (12, 3)]).unwrap();
         let mut dem = std::collections::HashMap::new();
         for _ in 0..600 {
-            if let Decision::Assign { node_id } = decide(&req, Some(&mut st)).unwrap() {
-                *dem.entry(node_id).or_insert(0u32) += 1;
-            }
+            let node_id = st.next_target();
+            *dem.entry(node_id).or_insert(0u32) += 1;
         }
         assert_eq!(dem.get(&10), Some(&100));
         assert_eq!(dem.get(&11), Some(&200));

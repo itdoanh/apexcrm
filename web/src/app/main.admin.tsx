@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { router } from "./router.admin";
+import { ThemeProvider } from "./providers/ThemeProvider";
 import "./styles/tokens.css";
 
 /**
@@ -27,11 +28,15 @@ if (container === null) {
 }
 
 document.documentElement.classList.add("admin-portal");
+// Portal Admin luon dark-first: khoa che do toi, nguoi dung khong doi duoc.
+document.documentElement.classList.add("dark");
 
 createRoot(container).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ThemeProvider>
   </StrictMode>,
 );

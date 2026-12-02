@@ -122,10 +122,11 @@ func run(logger *slog.Logger) error {
 	}
 
 	m := metrics.New()
-	handler, err := httpapi.NewHandler(
+	handler, err := httpapi.NewHandlerWithCapabilities(
 		router,
 		tokens,
 		limiter,
+		cache,
 		cache,
 		logger,
 		m,

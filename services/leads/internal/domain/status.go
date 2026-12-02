@@ -22,9 +22,18 @@ const (
 // Status là một trạng thái trong danh mục trạng thái động.
 //
 // Danh mục này do quản trị viên quản lý: thêm, sửa, sắp xếp và ẩn trạng thái
-// toàn hệ thống (`yeucau.md` §3.4.B).
+// của **từng cây tổ chức** (`yeucau.md` §3.4.B).
+//
+// Mỗi cây có bộ trạng thái riêng: cùng một mã trạng thái có thể mang nghĩa
+// khác nhau giữa các cây (migration 0015). Vì vậy `TreeID` là một phần của
+// danh tính trạng thái, không phải thông tin để hiển thị.
 type Status struct {
-	ID                 int64
+	ID int64
+	// TreeID là cây tổ chức sở hữu trạng thái này.
+	//
+	// TreeID = 0 là cây mặc định của hệ thống: nơi lưu bộ mẫu để sinh bản
+	// sao cho cây mới, và nơi lưu dữ liệu tồn đọng từ trước khi cây tồn tại.
+	TreeID             int64
 	Code               string
 	Name               string
 	Group              string

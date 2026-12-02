@@ -69,6 +69,16 @@ func LevelCode(level int) string {
 	return fmt.Sprintf("L%d", level)
 }
 
+// IsValidStatus kiểm tra mã trạng thái có nằm trong danh mục vòng đời hay không.
+func IsValidStatus(s string) bool {
+	switch Status(s) {
+	case StatusNew, StatusPendingDeptApproval, StatusPendingHRApproval,
+		StatusActive, StatusInactive:
+		return true
+	}
+	return false
+}
+
 // IsAncestorPath cho biết ancestor là tổ tiên hoặc chính path.
 func IsAncestorPath(ancestor, path string) bool {
 	if ancestor == "" || path == "" {
