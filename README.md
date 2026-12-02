@@ -317,6 +317,55 @@ Hệ thống có hai loại tài khoản tách biệt hoàn toàn:
 
 Tài khoản System Admin nằm **ngoài** cây tổ chức: token của nó không mang `tree_id` và không có `user_id` nghiệp vụ. Vì vậy các route nghiệp vụ trả quyền theo `user_id` nghiệp vụ sẽ không đi qua được — IAM làm cầu nối nội bộ sang service Lead và service Thông báo bằng `X-Internal-Token`.
 
+#### Tài khoản test có sẵn
+
+Dữ liệu mẫu được nạp tự động khi chạy `scripts/run-native.ps1`. Các tài khoản dưới đây **tồn tại sẵn** trên môi trường dev và đã được kiểm chứng đăng nhập thành công.
+
+**System Admin** — cổng `/admin/`, đăng nhập 2 bước (mật khẩu → mã TOTP):
+
+| Email | Mật khẩu | Ghi chú |
+|---|---|---|
+| `admin@apex.test` | `QuanTriHeThong@2026` | Quản trị hệ thống, đã bật 2FA TOTP |
+
+Mã TOTP lấy bằng lệnh (chỉ đọc, không đổi gì):
+
+```powershell
+# Chạy từ thư mục gốc, sau khi .run/iam-seed.exe đã được build
+$env:IAM_DATABASE_URL = "postgres://apex:<POSTGRES_PASSWORD>@127.0.0.1:55432/apexcrm_iam"
+$env:IAM_ADMIN_TOTP_KEY = "<IAM_ADMIN_TOTP_KEY trong infra/compose/.env>"
+$env:IAM_ADMIN_EMAIL = "admin@apex.test"
+.\.run\iam-seed.exe admin-totp-code
+```
+
+**Nhân sự nghiệp vụ** — cổng `/`, đăng nhập bằng email + mật khẩu (`NhanVien@Apex2026`) hoặc dev login (`POST /api/v1/auth/dev` chỉ cần email):
+
+| Email | Họ tên | Cấp bậc | Nút tổ chức |
+|---|---|---|---|
+| `ceo@apex.test` | Nguyễn Văn CEO | L1 | Tổng Giám đốc |
+| `gd.kd@apex.test` | Trần Thị Giám Đốc KD | L2 | Ban Kinh doanh |
+| `truong.phong@apex.test` | Lê Văn Trưởng Phòng | L3 | Phòng Kinh doanh 1 |
+| `truong.nhom@apex.test` | Phạm Thị Trưởng Nhóm | L4 | Nhóm Kinh doanh 1 |
+| `sale1@apex.test` | Ngô Văn Sale Một | L5 | Nhóm Kinh doanh 2 |
+| `sale2@apex.test` | Bùi Thị Sale Hai | L6 | Nhóm Kinh doanh 1 |
+| `marketing@apex.test` | Vương Thị Marketing | L3 | Phòng Marketing |
+| `vanhanh@apex.test` | Đặng Văn Vận Hành | L3 | Khối Vận hành |
+| `hr@apex.test` | Hồ Thị Hà Nhân Sự | L3 | Phòng Nhân sự |
+
+Cây tổ chức mẫu có 8 nút, đủ 6 cấp:
+
+```text
+t1 ─── Tổng Giám đốc (CEO)
+├── t1.d2 ─── Ban Kinh doanh
+│   └── t1.d2.d3 ─── Phòng Kinh doanh 1
+│       └── t1.d2.d3.d4 ─── Nhóm Kinh doanh 1
+│           └── t1.d2.d3.d4.d5 ─── Nhóm Kinh doanh 2
+├── t1.m4 ─── Phòng Marketing
+├── t1.n4 ─── Phòng Nhân sự
+└── t1.v4 ─── Khối Vận hành
+```
+
+> **Lưu ý an toàn.** `IAM_DEV_LOGIN_ENABLED=true` và mật khẩu test ở trên chỉ dùng cho **máy dev**. Môi trường thật phải tắt dev login và đặt lại toàn bộ mật khẩu. Các thông tin đăng nhập trong mục này là **dữ liệu demo công khai** — chúng nằm trong repo và không phải bí mật.
+
 ### 7.2 Quản lý cây tổ chức
 
 Tại cổng Admin, tab **Cây tổ chức** cho phép:

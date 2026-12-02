@@ -157,3 +157,56 @@
 ### Không có thay đổi nào về mã nguồn
 
 Phiên này **không sửa một dòng code nào** — chỉ build lại, chạy và kiểm chứng.
+
+---
+
+## Phụ lục — Lượt bổ sung: ghi tài khoản test vào README
+
+### Yêu cầu của người dùng
+
+> "ghi cả các tài khoản để test bao gồm admin vào @README.md"
+
+**Ý nghĩa đã hiểu:** bổ sung vào `README.md` danh sách tài khoản dùng để test, **bao gồm cả
+System Admin** (loại tài khoản hai bước có 2FA TOTP, trước đây không có mô tả chi tiết).
+
+### Nhật ký thực hiện
+
+**Lệnh:** truy vấn DB `system_admins` và `users` + đọc `services/iam/cmd/seed/demoplan.go`
+(lệnh seed là nguồn sự thật cho dữ liệu mẫu) + đọc `scripts/verify-*.ps1` (mật khẩu admin).
+
+**Kết quả truy vấn:**
+
+- `system_admins`: 2 dòng — `admin@apex.test` (TOTP đã xác nhận, `totp_confirmed_at` = 2026-12-02) và `admin-kc@apex.test` (tài khoản kiểm chứng, **không** TOTP) ⇒ chỉ ghi `admin@apex.test` vào README.
+- Mật khẩu admin lấy từ `scripts/verify-admin-login.ps1`: `QuanTriHeThong@2026`.
+- Mật khẩu nhân sự lấy từ `scripts/seed-staff-passwords.ps1`: `NhanVien@Apex2026`.
+- Bảng `users` có 23 dòng, trong đó **14 dòng là rác** từ các lần kiểm chứng trước (`kiemchung.hr.2026…@apex.test`, `nhanvu.thongbao.1796…@apex.test`) ⇒ chỉ ghi **9 tài khoản seed ổn định**.
+
+**Kiểm chứng thật trước khi ghi vào README** (không ghi thông tin chưa kiểm chứng):
+
+| Kiểm chứng | Kết quả |
+|---|---|
+| `POST /api/v1/auth/dev` cho cả 9 tài khoản | 200 ×9 ✓ |
+| `POST /api/v1/auth/login-password` (ceo / sale1 / hr) | 200 ×3 ✓ |
+| `POST /api/v1/admin/auth/login` bước 1 (mật khẩu) | 200, `stage = PASSWORD_OK`, `totp_enabled: true` ✓ |
+| Lấy mã TOTP: `iam-seed.exe admin-totp-code` | 246037 ✓ |
+| `POST /api/v1/admin/auth/login` bước 2 (kèm TOTP) | 200, `stage = COMPLETE`, có `access_token` ✓ |
+
+**Sửa 2 lỗi tự phát hiện trong lúc soạn:**
+
+1. **Câu cảnh báo an toàn tự mâu thuẫn.** Bản đầu viết *"không đưa các thông tin này lên
+   remote công khai"* — nhưng chính thay đổi này sẽ đẩy lên `apexfintech`. Đã sửa thành:
+   *"Các thông tin đăng nhập trong mục này là **dữ liệu demo công khai** — chúng nằm
+   trong repo và không phải bí mật."*
+2. **Tên `sale2@apex.test` trong DB lệch với seed.** DB hiện là *"Nguyen Van Sale Cap
+   Nhat"* do một lần kiểm chứng đã đổi tên; seed (`demoplan.go`) là *"Bui Thi Sale Hai"*.
+   ⇒ Ghi theo **giá trị seed** (môi trường mới sẽ có giá trị này), không ghi theo DB
+   đang bị pollute.
+
+**Đối chiếu sau khi sửa:** 9 email + họ tên + cấp bậc trong README **khớp 100%** với
+`services/iam/cmd/seed/demoplan.go`; cột "Nút tổ chức" khớp với `OrgPath` của seed;
+sơ đồ cây 8 nút khớp với `org_nodes` trong DB.
+
+**Thay đổi:** `README.md` mục 7.1 — thêm mục con **"Tài khoản test có sẵn"** gồm bảng
+System Admin (kèm lệnh lấy TOTP), bảng 9 nhân sự nghiệp vụ, sơ đồ cây 6 cấp, và ghi chú
+an toàn. `git diff --stat`: **49 dòng thêm, 0 dòng xoá**.
+
