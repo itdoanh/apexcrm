@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use apex_domain_rs::{DistributionPolicy, Level, OrgNode, RoutingMode, ScopedPolicy};
+use apex_domain_rs::{DistributionPolicy, Level, OrgNode, RoutingMode, ScopedPolicy, StaffMember};
 use sqlx::PgPool;
 
 use crate::Error;
@@ -25,6 +25,12 @@ pub struct TreeSnapshot {
     pub policies: Vec<ScopedPolicy>,
     /// Trọng số của chính sách `AUTO_WEIGHTED`, khóa theo `(nút phạm vi, nguồn)`.
     pub weights: HashMap<KhoaTrongSo, DanhSachTrongSo>,
+    /// Nhân sự cấp 6 có thể nhận data trực tiếp.
+    ///
+    /// Nhân sự cấp 6 **không phải nút cây tổ chức** — họ là người dùng thuộc
+    /// một nút (nhóm). Bước cuối của dòng chảy dùng danh sách này để giao data
+    /// tới đúng một nhân viên cụ thể.
+    pub staff: Vec<StaffMember>,
 }
 
 /// Nạp toàn bộ cây, chính sách đang bật và trọng số của một cây tổ chức.
@@ -118,10 +124,48 @@ pub async fn load_tree(pool: &PgPool, tree_id: i64) -> Result<TreeSnapshot, Erro
             .push((target_node_id, weight));
     }
 
+    // Nhân sự cấp 6 có thể nhận data trực tiếp.
+    //
+    // Điều kiện lọc:
+    // - Cấp 6 (nhân viên kinh doanh), đang hoạt động.
+    // - Có `org_node_id` — tức thuộc một nút nhóm cụ thể.
+    // - Nút nhóm không bị khóa nhận data (`distribution_node_blocks`).
+    //
+    // Nhân sự bị khóa nhận data vẫn được nêu trong `yeucau.md` §2.4: khối
+    // Điều hành & Giám sát "khóa tạm thời quyền nhận data của nhân sự vi
+    // phạm quy chế".
+    let staff_rows: Vec<(String, i64, String)> = sqlx::query_as(
+        r#"
+        SELECT u.id::text, u.org_node_id, u.org_path::text
+        FROM users u
+        WHERE u.tree_id = $1
+          AND u.level = 6
+          AND u.is_active = TRUE
+          AND u.org_node_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM distribution_node_blocks b
+                          WHERE b.org_node_id = u.org_node_id)
+        ORDER BY u.id
+        "#,
+    )
+    .bind(tree_id)
+    .fetch_all(pool)
+    .await?;
+
+    let staff = staff_rows
+        .into_iter()
+        .map(|(user_id, org_node_id, org_path)| StaffMember {
+            user_id,
+            org_node_id,
+            org_path,
+            weight: None,
+        })
+        .collect();
+
     Ok(TreeSnapshot {
         nodes,
         policies,
         weights,
+        staff,
     })
 }
 

@@ -20,6 +20,8 @@ const (
 	MaxAliasLength = 255
 	// MaxInfoBytes là kích thước tối đa của trường info (JSON), tránh payload quá lớn.
 	MaxInfoBytes = 16 * 1024
+	// MaxNoteLength là số ký tự tối đa của một ghi chú chăm sóc.
+	MaxNoteLength = 2000
 )
 
 var codePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
@@ -117,6 +119,22 @@ func NormalizeAlias(alias string) (string, error) {
 		return "", fmt.Errorf("tên gợi nhớ tối đa %d ký tự: %w", MaxAliasLength, ErrInvalidInput)
 	}
 	return alias, nil
+}
+
+// NormalizeNote chuẩn hoá ghi chú chăm sóc của nhân viên.
+//
+// Ghi chú là nội dung tự do nên không áp CHECK gắt như mã trạng thái, nhưng vẫn
+// bị giới hạn độ dài để một ghi chú không phình to vô hạn và làm phình bảng
+// `lead_activities`.
+func NormalizeNote(note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return "", fmt.Errorf("ghi chú không được để trống: %w", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(note) > MaxNoteLength {
+		return "", fmt.Errorf("ghi chú tối đa %d ký tự: %w", MaxNoteLength, ErrInvalidInput)
+	}
+	return note, nil
 }
 
 // ValidateInfo kiểm tra trường info có mã hóa được và không vượt giới hạn kích thước.

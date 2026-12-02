@@ -70,6 +70,18 @@ pub enum KetQuaPhanBo {
         /// Số bước tự động đã đẩy lead xuống các cấp dưới.
         so_buoc: usize,
     },
+    /// Lead đã giao cho **một nhân sự cấp 6** trong nhóm của nút đích.
+    ///
+    /// Đây là kết thúc sâu nhất của dòng chảy: data nằm trong tay nhân viên
+    /// kinh doanh, họ xem được, đổi trạng thái được, ghi chú được — đúng như
+    /// `yeucau.md` §3.2.A đòi hỏi.
+    DaGiaoChoNhanSu {
+        node_id: i64,
+        nhan_su_user_id: String,
+        phien_ban_moi: i32,
+        /// Số bước tự động đã đẩy lead xuống các cấp dưới.
+        so_buoc: usize,
+    },
     /// Nút đích chưa có quản lý đang hoạt động. Lead giữ nguyên chủ sở hữu.
     ThieuQuanLy { node_id: i64 },
     /// Chính sách giữ lead ở hộp thư của cấp đang xử lý.
@@ -168,15 +180,16 @@ pub async fn phan_bo_lead(
     // đúng đường đi của data.
     ghi_nhat_ky_cac_buoc(iam, leads, &lead, &dong_chay).await?;
 
-    match dong_chay.ket_thuc {
+    match &dong_chay.ket_thuc {
         KetThucDongChay::DungLai { node_id, .. } => {
-            cho_lead_vao_hop_thu(iam, leads, &lead, node_id).await?;
+            cho_lead_vao_hop_thu(iam, leads, &lead, *node_id).await?;
             Ok(KetQuaPhanBo::ChoThuCong {
-                holder_node_id: node_id,
+                holder_node_id: *node_id,
                 so_buoc: dong_chay.so_buoc_tu_dong(),
             })
         }
         KetThucDongChay::Het { node_id, .. } => {
+            let node_id = *node_id;
             let path = store::node_path(iam, node_id)
                 .await?
                 .ok_or(Error::NutKhongTonTai(node_id))?;
@@ -188,6 +201,27 @@ pub async fn phan_bo_lead(
             Ok(KetQuaPhanBo::DaGiao {
                 node_id,
                 quan_ly_user_id: quan_ly,
+                phien_ban_moi,
+                so_buoc: dong_chay.so_buoc_tu_dong(),
+            })
+        }
+        KetThucDongChay::GiaoNhanSu {
+            node_id, user_id, ..
+        } => {
+            // Data đã tới tay một nhân viên cụ thể. Giao thẳng cho nhân sự đó:
+            // họ xem được data, đổi được trạng thái, ghi được chú thích.
+            //
+            // `owner_org_node_id` vẫn là nút nhóm (để giữ nguyên cấu trúc cây
+            // và để cấp quản lý vẫn thấy data thuộc nhóm mình), còn
+            // `owner_user_id` là chính nhân sự.
+            let node_id = *node_id;
+            let path = store::node_path(iam, node_id)
+                .await?
+                .ok_or(Error::NutKhongTonTai(node_id))?;
+            let phien_ban_moi = giao_lead(leads, &lead, node_id, &path, user_id).await?;
+            Ok(KetQuaPhanBo::DaGiaoChoNhanSu {
+                node_id,
+                nhan_su_user_id: user_id.clone(),
                 phien_ban_moi,
                 so_buoc: dong_chay.so_buoc_tu_dong(),
             })
@@ -446,7 +480,9 @@ async fn giao_lead_mot_lan(
         serde_json::json!({
             "tu_nut": lead.owner_org_node_id,
             "den_nut": node_id,
-            "quan_ly_user_id": quan_ly,
+            // Người nhận cuối cùng. Có thể là quản lý trực tiếp của nút đích,
+            // hoặc một nhân sự cấp 6 nếu dòng chảy đi tới tận nhân viên.
+            "nguoi_nhan_user_id": quan_ly,
         })
         .to_string(),
     )

@@ -1,4 +1,4 @@
-//! Chọn chính sách hiệu lực và nút đích theo cây tổ chức (`docs/03`, mục 2.2 và 3).
+﻿//! Chọn chính sách hiệu lực và nút đích theo cây tổ chức (`docs/03`, mục 2.2 và 3).
 //!
 //! Module này không truy cập I/O. Dữ liệu cây và chính sách được nạp từ DB
 //! rồi truyền vào dưới dạng giá trị thuần.
@@ -15,6 +15,45 @@ pub struct OrgNode {
     pub level: Level,
     pub is_active: bool,
     pub receive_blocked: bool,
+}
+
+/// Một nhân sự kinh doanh (cấp 6) có thể nhận data trực tiếp.
+///
+/// Nhân sự cấp 6 **không phải một nút cây tổ chức** — họ là người dùng thuộc
+/// một nút (thường là nhóm). Vì vậy dòng chảy phân bổ cần một bước riêng ở
+/// cuối: chọn một nhân sự cụ thể trong nhóm để giao data.
+///
+/// `weight` là trọng số cho chế độ `AUTO_WEIGHTED`. `None` nghĩa là nhân sự
+/// không tham gia chia có trọng số (chỉ dùng cho chia đều).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaffMember {
+    pub user_id: String,
+    pub org_node_id: i64,
+    pub org_path: String,
+    pub weight: Option<u32>,
+}
+
+/// Điểm bắt đầu của dòng chảy phân bổ: nút mà data bắt đầu chảy vào.
+///
+/// Gom hai giá trị này lại thành một struct để hàm dòng chảy không vượt quá
+/// giới hạn số tham số mà clippy chặn, và để tầng gọi không phải nhớ thứ tự
+/// hai tham số `path`/`node_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiemBatDau {
+    /// Đường dẫn ltree của nút bắt đầu.
+    pub path: String,
+    /// Mã của nút bắt đầu.
+    pub node_id: i64,
+}
+
+impl DiemBatDau {
+    /// Tạo điểm bắt đầu từ đường dẫn và mã nút.
+    pub fn new(path: impl Into<String>, node_id: i64) -> Self {
+        Self {
+            path: path.into(),
+            node_id,
+        }
+    }
 }
 
 /// Một chính sách gắn với một nút phạm vi và nguồn cụ thể (hoặc mọi nguồn).
@@ -186,7 +225,6 @@ impl DongChay {
         }
     }
 }
-
 /// Kết quả tra cứu chính sách cho một bước của dòng chảy.
 pub enum ChinhSach<'a> {
     /// Không có chính sách nào ở nút này hay tổ tiên nào.
@@ -334,6 +372,44 @@ pub fn valid_targets(nodes: &[OrgNode], scope_path: &str, target_level: Level) -
     ids
 }
 
+/// Chọn các nhân sự (cấp 6) hợp lệ để nhận data trong một nút nhóm.
+///
+/// Nhân sự hợp lệ là nhân sự cấp 6 đang hoạt động, thuộc đúng nút nhóm được
+/// chỉ định. Nhân sự bị khóa nhận data (`receive_blocked`) thì không được chọn.
+///
+/// Trả về danh sách rỗng nếu nhóm không có nhân sự cấp 6 nào — khi đó dòng
+/// chảy dừng ở cấp quản lý của nhóm, đúng như hành vi cũ.
+pub fn valid_staff_targets(staff: &[StaffMember], node_id: i64) -> Vec<String> {
+    let mut ids: Vec<String> = staff
+        .iter()
+        .filter(|s| s.org_node_id == node_id)
+        .map(|s| s.user_id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Bộ chọn nhân sự nhận data.
+///
+/// Giống [`ChonDich`] nhưng dùng cho danh sách **người** thay vì danh sách
+/// nút. Khoá trạng thái SWRR theo nút nhóm để mỗi nhóm có con trỏ quay vòng
+/// riêng.
+pub trait ChonNhanSu {
+    /// Chọn nhân sự tiếp theo trong danh sách `targets`.
+    ///
+    /// `node_hien_tai` là nút nhóm đang phân bổ, dùng làm khoá trạng thái SWRR.
+    fn chon_nhan_su(&mut self, node_hien_tai: i64, targets: &[String]) -> Option<String>;
+}
+
+/// Bộ chọn giả lập cho nhân sự: luôn chọn người đầu tiên trong danh sách.
+pub struct ChonNhanSuDauTien;
+
+impl ChonNhanSu for ChonNhanSuDauTien {
+    fn chon_nhan_su(&mut self, _node_hien_tai: i64, targets: &[String]) -> Option<String> {
+        targets.first().cloned()
+    }
+}
+
 /// Bộ chọn nút đích cho dòng chảy nhiều tầng.
 ///
 /// Dòng chảy cần chọn nút đích ở **từng cấp**, và mỗi cấp có một danh sách
@@ -371,6 +447,18 @@ pub enum KetThucDongChay {
     /// Data dừng ở nút này vì đã tới cấp đích cuối. Người nhận là quản lý
     /// trực tiếp của nút này.
     Het { node_id: i64, cap: Level },
+    /// Data đã tới một nhân sự cụ thể (cấp 6) trong nhóm của nút này.
+    ///
+    /// Đây là điểm dừng **sâu nhất** của dòng chảy: data nằm trong tay một
+    /// nhân viên kinh doanh, họ xem được, đổi trạng thái được, ghi chú được.
+    ///
+    /// `node_id` là nút nhóm chứa nhân sự nhận data — dùng để ghi nhật ký
+    /// và làm mốc cho bước chia tiếp nếu sau này nhân sự đó nghỉ việc.
+    GiaoNhanSu {
+        node_id: i64,
+        cap: Level,
+        user_id: String,
+    },
 }
 
 /// Chạy dòng chảy phân bổ nhiều tầng từ nút vào xuống các cấp dưới.
@@ -564,12 +652,105 @@ pub fn cascade<C: ChonDich>(
     }
 }
 
+/// Chạy dòng chảy phân bổ nhiều tầng **kèm bước giao tới nhân sự cấp 6**.
+///
+/// Hàm này bọc [`cascade`] rồi thực hiện thêm một bước cuối: nếu dòng chảy
+/// dừng ở một nút **có nhân sự cấp 6** và chính sách tại nút đó cho phép
+/// chia tự động xuống nhân viên, thì chọn một nhân sự cụ thể để giao data.
+///
+/// # Vì sao cần bước riêng này
+///
+/// Nhân sự cấp 6 **không phải một nút cây tổ chức** — họ là người dùng thuộc
+/// một nút (nhóm). Nếu không có bước riêng, dòng chảy dừng ở nút nhóm và
+/// data được giao cho **quản lý nhóm**, tức nhân viên cấp 6 không bao giờ
+/// nhìn thấy data của mình.
+///
+/// # Điều kiện giao cho nhân sự
+///
+/// Cả ba điều kiện sau phải đúng:
+///
+/// 1. Dòng chảy dừng ở nút `node_id` (không phải hộp thư thủ công).
+/// 2. Nút đó có nhân sự cấp 6 đang hoạt động, không bị khóa nhận data.
+/// 3. Chính sách hiệu lực tại nút đó có `allow_subordinate_auto_mode = TRUE`
+///    **và** `target_level` là cấp 6 — tức cấp trên đã cho phép chia thẳng
+///    xuống nhân viên.
+///
+/// Nếu bất kỳ điều kiện nào không đúng, hàm trả về kết quả của [`cascade`]
+/// (data dừng ở cấp quản lý) — đúng như hành vi cũ.
+pub fn cascade_with_staff<C: ChonDich, S: ChonNhanSu>(
+    policies: &[ScopedPolicy],
+    nodes: &[OrgNode],
+    staff: &[StaffMember],
+    bat_dau: &DiemBatDau,
+    source_id: i64,
+    chon: &mut C,
+    chon_nhan_su: &mut S,
+) -> Result<(Vec<Buoc>, KetThucDongChay), DomainError> {
+    let (buoc, ket_thuc) = cascade(
+        policies,
+        nodes,
+        &bat_dau.path,
+        bat_dau.node_id,
+        source_id,
+        chon,
+    )?;
+
+    // Chỉ xét bước giao nhân sự khi dòng chảy dừng ở một nút (không phải hộp
+    // thư thủ công).
+    let KetThucDongChay::Het { node_id, cap } = ket_thuc else {
+        return Ok((buoc, ket_thuc));
+    };
+
+    // Chính sách hiệu lực tại nút đích. Nếu không có chính sách nào thì không
+    // được chia tự động xuống nhân viên — data dừng ở cấp quản lý.
+    let path_dich = nodes_path(nodes, node_id)?;
+    let scoped = match policy_for_cascade(policies, &path_dich, source_id) {
+        ChinhSach::Co(p) => p,
+        ChinhSach::KhongCo => return Ok((buoc, ket_thuc)),
+    };
+    let policy = &scoped.policy;
+
+    // Cấp trên phải cho phép chia tự động xuống nhân viên VÀ chỉ định cấp
+    // đích là cấp 6. Nếu `target_level` là cấp khác thì dòng chảy đã dừng
+    // ở đúng cấp đích đó, không được đi sâu hơn.
+    if !policy.allow_subordinate_auto_mode || policy.target_level != Level::new(6)? {
+        return Ok((buoc, ket_thuc));
+    }
+
+    // Nhân sự hợp lệ trong nhóm.
+    let targets = valid_staff_targets(staff, node_id);
+    if targets.is_empty() {
+        return Ok((buoc, ket_thuc));
+    }
+
+    let Some(user_id) = chon_nhan_su.chon_nhan_su(node_id, &targets) else {
+        return Err(DomainError::KhongCoDichHopLe);
+    };
+
+    Ok((
+        buoc,
+        KetThucDongChay::GiaoNhanSu {
+            node_id,
+            cap,
+            user_id,
+        },
+    ))
+}
+
+/// Đường dẫn ltree của một nút theo ảnh chụp cây.
+fn nodes_path(nodes: &[OrgNode], node_id: i64) -> Result<String, DomainError> {
+    nodes
+        .iter()
+        .find(|n| n.id == node_id)
+        .map(|n| n.path.clone())
+        .ok_or(DomainError::NutKhongTonTai(node_id))
+}
+
 /// Số bước tối đa của một lần dòng chảy.
 ///
 /// Cây tổ chức có 6 cấp nên dòng chảy không vượt quá 6 bước. Đặt trần 16 để
 /// có dư địa cho cây sâu hơn mà vẫn chặn vòng lặp vô hạn.
 pub const MAX_BUOC: usize = 16;
-
 /// Cấp của một nút theo ảnh chụp cây.
 fn cap_cua_nut(nodes: &[OrgNode], node_id: i64) -> Result<Level, DomainError> {
     nodes
@@ -795,6 +976,180 @@ mod tests {
         match policy_for_cascade(&policies, "t1.d2.b3", 1) {
             ChinhSach::Co(p) => assert_eq!(p.scope_path, "t1.d2"),
             ChinhSach::KhongCo => panic!("kỳ vọng có chính sách"),
+        }
+    }
+
+    /// Chính sách cho phép chia tới tận nhân viên cấp 6.
+    fn pol_cho_phep_nhan_su(target: u8) -> DistributionPolicy {
+        DistributionPolicy {
+            routing_mode: RoutingMode::AutoRoundRobin,
+            target_level: lv(target),
+            locked_levels: Vec::new(),
+            allow_subordinate_auto_mode: true,
+        }
+    }
+
+    /// Cây: nhóm L5 (node 10) chứa ba nhân sự cấp 6.
+    fn cay_va_nhan_su() -> (Vec<OrgNode>, Vec<StaffMember>) {
+        let nodes = vec![OrgNode {
+            id: 10,
+            path: "t1.d2.b3.p4.g5".into(),
+            level: lv(5),
+            is_active: true,
+            receive_blocked: false,
+        }];
+        let staff = vec![
+            StaffMember {
+                user_id: "user-a".into(),
+                org_node_id: 10,
+                org_path: "t1.d2.b3.p4.g5".into(),
+                weight: None,
+            },
+            StaffMember {
+                user_id: "user-b".into(),
+                org_node_id: 10,
+                org_path: "t1.d2.b3.p4.g5".into(),
+                weight: None,
+            },
+            // Nhân sự ở nút khác: không được chọn.
+            StaffMember {
+                user_id: "user-c".into(),
+                org_node_id: 99,
+                org_path: "t1.d2.b3.p4.g9".into(),
+                weight: None,
+            },
+        ];
+        (nodes, staff)
+    }
+
+    #[test]
+    fn chi_loc_nhan_su_trong_dung_nhom() {
+        let (_nodes, staff) = cay_va_nhan_su();
+        assert_eq!(valid_staff_targets(&staff, 10), vec!["user-a", "user-b"]);
+        assert_eq!(valid_staff_targets(&staff, 99), vec!["user-c"]);
+        assert!(valid_staff_targets(&staff, 1234).is_empty());
+    }
+
+    #[test]
+    fn duoc_giao_cho_nhan_su_khi_cap_tren_cho_phep() {
+        let (nodes, staff) = cay_va_nhan_su();
+        let policies = vec![ScopedPolicy {
+            scope_node_id: 10,
+            scope_path: "t1.d2.b3.p4.g5".into(),
+            source_id: None,
+            policy: pol_cho_phep_nhan_su(6),
+        }];
+
+        let mut chon = ChonDauTien;
+        let mut chon_ns = ChonNhanSuDauTien;
+        let (_, ket_thuc) = cascade_with_staff(
+            &policies,
+            &nodes,
+            &staff,
+            &DiemBatDau::new("t1.d2.b3.p4.g5", 10),
+            1,
+            &mut chon,
+            &mut chon_ns,
+        )
+        .unwrap();
+
+        match ket_thuc {
+            KetThucDongChay::GiaoNhanSu {
+                node_id, user_id, ..
+            } => {
+                assert_eq!(node_id, 10);
+                assert_eq!(user_id, "user-a");
+            }
+            khac => panic!("kỳ vọng giao cho nhân sự, thực tế: {khac:?}"),
+        }
+    }
+
+    #[test]
+    fn khong_cho_phep_thi_van_dung_o_cap_quan_ly() {
+        let (nodes, staff) = cay_va_nhan_su();
+        // Chính sách KHÔNG cho phép chia tự động xuống nhân viên.
+        let policies = vec![ScopedPolicy {
+            scope_node_id: 10,
+            scope_path: "t1.d2.b3.p4.g5".into(),
+            source_id: None,
+            policy: pol(RoutingMode::AutoRoundRobin, 6, &[]),
+        }];
+
+        let mut chon = ChonDauTien;
+        let mut chon_ns = ChonNhanSuDauTien;
+        let (_, ket_thuc) = cascade_with_staff(
+            &policies,
+            &nodes,
+            &staff,
+            &DiemBatDau::new("t1.d2.b3.p4.g5", 10),
+            1,
+            &mut chon,
+            &mut chon_ns,
+        )
+        .unwrap();
+
+        match ket_thuc {
+            KetThucDongChay::Het { node_id, .. } => assert_eq!(node_id, 10),
+            khac => panic!("kỳ vọng dừng ở cấp quản lý, thực tế: {khac:?}"),
+        }
+    }
+
+    #[test]
+    fn cap_dich_khong_phai_cap_sau_thi_khong_duoc_giao_cho_nhan_su() {
+        let (nodes, staff) = cay_va_nhan_su();
+        // `target_level` là 5: dòng chảy dừng ở cấp quản lý, không đi sâu hơn.
+        let policies = vec![ScopedPolicy {
+            scope_node_id: 10,
+            scope_path: "t1.d2.b3.p4.g5".into(),
+            source_id: None,
+            policy: pol_cho_phep_nhan_su(5),
+        }];
+
+        let mut chon = ChonDauTien;
+        let mut chon_ns = ChonNhanSuDauTien;
+        let (_, ket_thuc) = cascade_with_staff(
+            &policies,
+            &nodes,
+            &staff,
+            &DiemBatDau::new("t1.d2.b3.p4.g5", 10),
+            1,
+            &mut chon,
+            &mut chon_ns,
+        )
+        .unwrap();
+
+        match ket_thuc {
+            KetThucDongChay::Het { node_id, .. } => assert_eq!(node_id, 10),
+            khac => panic!("kỳ vọng dừng ở cấp quản lý, thực tế: {khac:?}"),
+        }
+    }
+
+    #[test]
+    fn nhom_khong_co_nhan_su_thi_dung_o_cap_quan_ly() {
+        let (nodes, _) = cay_va_nhan_su();
+        let policies = vec![ScopedPolicy {
+            scope_node_id: 10,
+            scope_path: "t1.d2.b3.p4.g5".into(),
+            source_id: None,
+            policy: pol_cho_phep_nhan_su(6),
+        }];
+
+        let mut chon = ChonDauTien;
+        let mut chon_ns = ChonNhanSuDauTien;
+        let (_, ket_thuc) = cascade_with_staff(
+            &policies,
+            &nodes,
+            &[],
+            &DiemBatDau::new("t1.d2.b3.p4.g5", 10),
+            1,
+            &mut chon,
+            &mut chon_ns,
+        )
+        .unwrap();
+
+        match ket_thuc {
+            KetThucDongChay::Het { node_id, .. } => assert_eq!(node_id, 10),
+            khac => panic!("kỳ vọng dừng ở cấp quản lý, thực tế: {khac:?}"),
         }
     }
 }

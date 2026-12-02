@@ -1,4 +1,4 @@
-//! Kiểm thử tích hợp động cơ SLA.
+﻿//! Kiểm thử tích hợp động cơ SLA.
 //!
 //! Chạy cần các biến môi trường:
 //! - `SLA_TEST_DATABASE_URL`: DB kiểm thử SLA.
@@ -41,6 +41,8 @@ const LEADS_SCHEMA_0007: &str =
     include_str!("../../../services/leads/migrations/0007_sla_rules.sql");
 const LEADS_SCHEMA_0008: &str =
     include_str!("../../../services/leads/migrations/0008_lead_owner_nullable_sla_constraint.sql");
+const LEADS_SCHEMA_0015: &str =
+    include_str!("../../../services/leads/migrations/0015_status_theo_cay.sql");
 const IAM_SCHEMA: &str = include_str!("../../../services/iam/migrations/0001_init_schema.sql");
 const IAM_SCHEMA_0004: &str =
     include_str!("../../../services/iam/migrations/0004_org_node_manager.sql");
@@ -98,6 +100,11 @@ async fn ap_dung_schema(pool: &PgPool) {
         // `leads.owner_user_id` đã tồn tại từ migration 0001, nên phải kiểm tra
         // **nullability** chứ không kiểm tra sự tồn tại của cột.
         ("leads.owner_user_id:nullable", LEADS_SCHEMA_0008),
+        // Migration 0015 tách danh mục trạng thái và luật SLA theo cây tổ chức.
+        // Worker SLA truy vấn luật theo `tree_id` và nối `statuses` theo cây, nên
+        // bộ test bắt buộc phải có cột này, nếu không mọi truy vấn sẽ lỗi cột.
+        ("statuses.tree_id", LEADS_SCHEMA_0015),
+        ("status_sla_rules.tree_id", LEADS_SCHEMA_0015),
     ] {
         let da_co: bool = sqlx::query_scalar(
             "SELECT CASE
@@ -226,13 +233,18 @@ async fn gan_quan_ly(pool: &PgPool, node_id: i64, user_id: &str) {
 }
 
 /// Tạo một trạng thái động trong danh mục.
-async fn tao_trang_thai(pool: &PgPool, ma: &str, ten: &str, la_trang_thai_dem: bool) {
+///
+/// Danh mục trạng thái là **theo cây** (migration 0015), nên trạng thái phải được
+/// tạo ở đúng cây của lead, nếu không worker sẽ không nối được lead với trạng
+/// thái và mọi hành động SLA sẽ bị bỏ qua.
+async fn tao_trang_thai(pool: &PgPool, tree_id: i64, ma: &str, ten: &str, la_trang_thai_dem: bool) {
     let max_counter = if la_trang_thai_dem { Some(3_i32) } else { None };
     sqlx::query(
-        "INSERT INTO statuses (status_code, status_name, status_group, is_counter_status,
+        "INSERT INTO statuses (tree_id, status_code, status_name, status_group, is_counter_status,
                                max_counter, min_interval_minutes, created_by_admin_id)
-         VALUES ($1, $2, 'CONTACT_ATTEMPT', $3, $4, 0, gen_random_uuid())",
+         VALUES ($1, $2, $3, 'CONTACT_ATTEMPT', $4, $5, 0, gen_random_uuid())",
     )
+    .bind(tree_id)
     .bind(ma)
     .bind(ten)
     .bind(la_trang_thai_dem)
@@ -243,9 +255,13 @@ async fn tao_trang_thai(pool: &PgPool, ma: &str, ten: &str, la_trang_thai_dem: b
 }
 
 /// Tạo một luật SLA.
+///
+/// Luật SLA cũng là **theo cây** (migration 0015): worker tìm luật theo `tree_id`
+/// của lead, nên luật phải được tạo ở đúng cây đó.
 #[allow(clippy::too_many_arguments)]
 async fn tao_luat(
     pool: &PgPool,
+    tree_id: i64,
     status_code: &str,
     counter_step: Option<i32>,
     duration_minutes: i32,
@@ -255,11 +271,12 @@ async fn tao_luat(
 ) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO status_sla_rules
-            (status_code, counter_step, duration_minutes, business_hours_only, timezone,
+            (tree_id, status_code, counter_step, duration_minutes, business_hours_only, timezone,
              action_type, return_pool_scope, hidden_score_delta, created_by_admin_id)
-         VALUES ($1, $2, $3, FALSE, 'Asia/Ho_Chi_Minh', $4, $5, $6, gen_random_uuid())
+         VALUES ($1, $2, $3, $4, FALSE, 'Asia/Ho_Chi_Minh', $5, $6, $7, gen_random_uuid())
          RETURNING id",
     )
+    .bind(tree_id)
     .bind(status_code)
     .bind(counter_step)
     .bind(duration_minutes)
@@ -320,7 +337,16 @@ async fn don_hang_doi(valkey: &mut MultiplexedConnection) {
 }
 
 /// Dựng một hẹn giờ đã đến hạn.
-fn hen_gio_da_den_han(lead_id: &str, rule_id: i64, status_version: i32, status: &str) -> HenGio {
+///
+/// `tree_id` phải là cây của lead: worker dùng nó để tìm luật SLA theo cây và để
+/// xác định kho đích khi thu hồi.
+fn hen_gio_da_den_han(
+    lead_id: &str,
+    tree_id: i64,
+    rule_id: i64,
+    status_version: i32,
+    status: &str,
+) -> HenGio {
     HenGio {
         id: format!("{lead_id}:{rule_id}:{status_version}"),
         lead_id: lead_id.to_owned(),
@@ -329,7 +355,7 @@ fn hen_gio_da_den_han(lead_id: &str, rule_id: i64, status_version: i32, status: 
         trigger_at: Utc::now() - Duration::minutes(1),
         counter_step: None,
         status_code: status.to_owned(),
-        tree_id: 1,
+        tree_id,
         status_changed_at: Utc::now() - Duration::hours(2),
         timezone: "Asia/Ho_Chi_Minh".to_owned(),
     }
@@ -349,9 +375,10 @@ async fn hen_gio_den_han_thong_bao_chu_so_huu() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -373,7 +400,7 @@ async fn hen_gio_den_han_thong_bao_chu_so_huu() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 5, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 5, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -427,10 +454,11 @@ async fn doi_trang_thai_thi_hen_gio_cu_khong_ban() {
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
     let trang_thai_moi = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
-    tao_trang_thai(&leads, &trang_thai_moi, "Đang liên hệ", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai_moi, "Đang liên hệ", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -454,7 +482,7 @@ async fn doi_trang_thai_thi_hen_gio_cu_khong_ban() {
     .await;
 
     // Hẹn giờ cũ gắn với phiên bản 5 và trạng thái cũ.
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 5, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 5, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -509,9 +537,10 @@ async fn sla_tu_dong_trai_lead_ve_kho() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Không nghe máy", true).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Không nghe máy", true).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         1440,
@@ -533,7 +562,7 @@ async fn sla_tu_dong_trai_lead_ve_kho() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 2, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 2, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -601,9 +630,10 @@ async fn sla_dieu_chinh_diem_an() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -625,7 +655,7 @@ async fn sla_dieu_chinh_diem_an() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -656,9 +686,10 @@ async fn sla_dieu_chinh_diem_an_khong_vuot_tran() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -680,7 +711,7 @@ async fn sla_dieu_chinh_diem_an_khong_vuot_tran() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -712,9 +743,10 @@ async fn sla_thong_bao_quan_ly_truc_tiep() {
     let quan_ly = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     gan_quan_ly(&leads, node_id, &quan_ly).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -736,7 +768,7 @@ async fn sla_thong_bao_quan_ly_truc_tiep() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -772,9 +804,10 @@ async fn hen_gio_chua_den_han_thi_giu_nguyen_trong_hang_doi() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -797,7 +830,7 @@ async fn hen_gio_chua_den_han_thi_giu_nguyen_trong_hang_doi() {
     .await;
 
     // Hẹn giờ còn 1 giờ nữa mới đến hạn.
-    let mut hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let mut hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     hen.trigger_at = Utc::now() + Duration::hours(1);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
@@ -832,9 +865,10 @@ async fn nhieu_worker_chay_song_song_thi_chi_chay_mot_lan() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -856,7 +890,7 @@ async fn nhieu_worker_chay_song_song_thi_chi_chay_mot_lan() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -915,10 +949,11 @@ async fn luat_chi_ap_dung_cho_mot_bac_dem() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Không nghe máy", true).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Không nghe máy", true).await;
     // Luật chỉ áp dụng cho bậc đếm 3.
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         Some(3),
         60,
@@ -941,7 +976,7 @@ async fn luat_chi_ap_dung_cho_mot_bac_dem() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -969,9 +1004,10 @@ async fn hen_gio_theo_luat_sla_dang_hieu_luc() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -982,6 +1018,7 @@ async fn hen_gio_theo_luat_sla_dang_hieu_luc() {
     .await;
     tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         1440,
@@ -1041,9 +1078,10 @@ async fn thoi_diem_kich_hoat_dung_theo_thoi_luong_luat() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         1440,
@@ -1106,9 +1144,10 @@ async fn lead_da_chuyen_doi_khong_bi_thu_hoi_ve_kho() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Không nghe máy", true).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Không nghe máy", true).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         1440,
@@ -1135,7 +1174,7 @@ async fn lead_da_chuyen_doi_khong_bi_thu_hoi_ve_kho() {
         .await
         .expect("đánh dấu đã chuyển đổi");
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -1167,9 +1206,10 @@ async fn su_kien_sla_khong_lo_du_lieu_nhay_cam() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -1191,7 +1231,7 @@ async fn su_kien_sla_khong_lo_du_lieu_nhay_cam() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -1230,9 +1270,10 @@ async fn luat_mat_hieu_luc_thi_hen_gio_khong_chay() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -1261,7 +1302,7 @@ async fn luat_mat_hieu_luc_thi_hen_gio_khong_chay() {
         .await
         .expect("vô hiệu hoá luật");
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -1280,9 +1321,11 @@ async fn luat_mat_hieu_luc_thi_hen_gio_khong_chay() {
 async fn doc_luat_sla_tra_ve_dung_cau_hinh() {
     let leads = ket_noi_db().await;
 
+    let (tree_id, _node_id, _duong_dan) = tao_cay(&leads).await;
     let trang_thai = ma_trang_thai();
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         Some(2),
         90,
@@ -1312,7 +1355,7 @@ async fn doc_lead_sla_tra_ve_dung_thong_tin() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
 
     let lead_id = tao_lead(
         &leads,
@@ -1350,9 +1393,10 @@ async fn hen_gio_trung_chi_co_mot_ban() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -1374,7 +1418,7 @@ async fn hen_gio_trung_chi_co_mot_ban() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");
@@ -1402,9 +1446,10 @@ async fn xoa_hen_gio_khoi_hang_doi() {
     let (tree_id, node_id, duong_dan) = tao_cay(&leads).await;
     let nguoi = tao_nguoi_dung(&leads, tree_id, node_id, &duong_dan).await;
     let trang_thai = ma_trang_thai();
-    tao_trang_thai(&leads, &trang_thai, "Đang chăm sóc", false).await;
+    tao_trang_thai(&leads, tree_id, &trang_thai, "Đang chăm sóc", false).await;
     let rule_id = tao_luat(
         &leads,
+        tree_id,
         &trang_thai,
         None,
         60,
@@ -1426,7 +1471,7 @@ async fn xoa_hen_gio_khoi_hang_doi() {
     )
     .await;
 
-    let hen = hen_gio_da_den_han(&lead_id, rule_id, 1, &trang_thai);
+    let hen = hen_gio_da_den_han(&lead_id, tree_id, rule_id, 1, &trang_thai);
     queue::them_hen_gio(&mut valkey, KHOA_HANG_DOI_VALKEY, &hen)
         .await
         .expect("thêm hẹn giờ");

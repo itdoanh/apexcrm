@@ -35,6 +35,8 @@ func NewRouter(h *Handler, ready http.HandlerFunc, logger *slog.Logger, auditSin
 	mux.Handle("PATCH /api/v1/leads/{id}", auth(http.HandlerFunc(h.UpdateLead)))
 	// Lịch sử chăm sóc của lead, render thành dòng thời gian ở slide-over.
 	mux.Handle("GET /api/v1/leads/{id}/activities", auth(http.HandlerFunc(h.ListLeadActivities)))
+	// Ghi chú chăm sóc. Append-only: chỉ có đường tạo, không có đường sửa/xoá.
+	mux.Handle("POST /api/v1/leads/{id}/notes", auth(http.HandlerFunc(h.AddNote)))
 	// Danh sách khách hàng đã chuyển đổi. SĐT luôn ở dạng đã che.
 	mux.Handle("GET /api/v1/customers", auth(http.HandlerFunc(h.ListCustomers)))
 	// Trình khám phá nhật ký kiểm toán: đọc nhật ký đã ghi trong ClickHouse.

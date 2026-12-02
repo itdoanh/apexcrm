@@ -5,7 +5,7 @@
  * Danh sach chi tra SĐT da che. Chi lead chi tiet moi co `phone` (SĐT tho)
  * khi nguoi goi la chu lead — do backend quyet dinh.
  */
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/shared/api/client";
 
 export interface LeadListItem {
@@ -115,6 +115,94 @@ export function useStatuses() {
     queryFn: () =>
       apiFetch<{ items: Status[] }>("/statuses").then((r) => r.items),
     staleTime: 60_000,
+  });
+}
+
+/**
+ * Doi trang thai cua mot lead.
+ *
+ * Backend tu tinh bac dem "Khong nghe may" theo chu ky so huu hien tai, va tra
+ * ve nhan dong "Khong nghe may - Lan N". Neu sale bam qua som so voi khoang
+ * cach toi thieu Admin cau hinh, backend tra 409 — day la co che chong gian
+ * luan.
+ */
+export function useChangeLeadStatus() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { leadId: string; statusCode: string }) =>
+      apiFetch<StatusChange>(`/leads/${input.leadId}/status`, {
+        method: "PUT",
+        body: JSON.stringify({ status_code: input.statusCode }),
+      }),
+    onSuccess: (_data, input) => {
+      void qc.invalidateQueries({ queryKey: ["leads", "detail", input.leadId] });
+      void qc.invalidateQueries({ queryKey: ["leads", "activities", input.leadId] });
+      void qc.invalidateQueries({ queryKey: LEADS_QUERY_KEY });
+    },
+  });
+}
+
+/** Ket qua doi trang thai, kem nhan dong bac dem. */
+export interface StatusChange {
+  lead_id: string;
+  status_code: string;
+  status_name: string;
+  counter_step: number;
+  counter_label: string;
+  status_version: number;
+}
+
+/**
+ * Sua ten goi nho cua lead.
+ *
+ * Chi truong khac nil moi duoc ap dung, nen gui mot doi tuong chi con
+ * `alias_name` va `version` cua lead.
+ */
+export function useUpdateLead() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      leadId: string;
+      version: number;
+      alias_name?: string;
+      info?: Record<string, unknown>;
+    }) =>
+      apiFetch<LeadDetail>(`/leads/${input.leadId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          version: input.version,
+          alias_name: input.alias_name,
+          info: input.info,
+        }),
+      }),
+    onSuccess: (_data, input) => {
+      void qc.invalidateQueries({ queryKey: ["leads", "detail", input.leadId] });
+      void qc.invalidateQueries({ queryKey: ["leads", "activities", input.leadId] });
+      void qc.invalidateQueries({ queryKey: LEADS_QUERY_KEY });
+    },
+  });
+}
+
+/**
+ * Ghi chu cham soc len lead.
+ *
+ * Ghi chu la append-only: khong sua duoc, xoa duoc. No khong doi trang thai
+ * lead, nen `status_version` khong tang va worker SLA khong bi nhieu.
+ */
+export function useAddNote() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { leadId: string; note: string }) =>
+      apiFetch<{ lead_id: string; action: string; note: string; created_at: string }>(
+        `/leads/${input.leadId}/notes`,
+        {
+          method: "POST",
+          body: JSON.stringify({ note: input.note }),
+        },
+      ),
+    onSuccess: (_data, input) => {
+      void qc.invalidateQueries({ queryKey: ["leads", "activities", input.leadId] });
+    },
   });
 }
 

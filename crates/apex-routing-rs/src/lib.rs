@@ -76,9 +76,9 @@ impl DongChay {
     /// Nút cuối cùng data chạm tới.
     pub fn nut_cuoi(&self) -> i64 {
         match self.ket_thuc {
-            KetThucDongChay::DungLai { node_id, .. } | KetThucDongChay::Het { node_id, .. } => {
-                node_id
-            }
+            KetThucDongChay::DungLai { node_id, .. }
+            | KetThucDongChay::Het { node_id, .. }
+            | KetThucDongChay::GiaoNhanSu { node_id, .. } => node_id,
         }
     }
 
@@ -91,7 +91,15 @@ impl DongChay {
     pub fn nut_giu_hop_thu(&self) -> Option<i64> {
         match self.ket_thuc {
             KetThucDongChay::DungLai { node_id, .. } => Some(node_id),
-            KetThucDongChay::Het { .. } => None,
+            KetThucDongChay::Het { .. } | KetThucDongChay::GiaoNhanSu { .. } => None,
+        }
+    }
+
+    /// Nhân sự nhận data nếu dòng chảy kết thúc ở tay một nhân viên.
+    pub fn nhan_su_nhan_duoc(&self) -> Option<&str> {
+        match &self.ket_thuc {
+            KetThucDongChay::GiaoNhanSu { user_id, .. } => Some(user_id.as_str()),
+            _ => None,
         }
     }
 
@@ -219,10 +227,19 @@ pub async fn route_tren_snap(
             });
             return Ok(DongChay {
                 buoc,
-                ket_thuc: KetThucDongChay::Het {
+                ket_thuc: ket_thuc_cuoi(
+                    snap,
+                    valkey,
+                    actor.tree_id,
                     node_id,
-                    cap: cap_hien_tai,
-                },
+                    &path,
+                    source_id,
+                    KetThucDongChay::Het {
+                        node_id,
+                        cap: cap_hien_tai,
+                    },
+                )
+                .await?,
             });
         }
 
@@ -299,10 +316,19 @@ pub async fn route_tren_snap(
             });
             return Ok(DongChay {
                 buoc,
-                ket_thuc: KetThucDongChay::Het {
+                ket_thuc: ket_thuc_cuoi(
+                    snap,
+                    valkey,
+                    actor.tree_id,
                     node_id,
-                    cap: cap_hien_tai,
-                },
+                    &path,
+                    source_id,
+                    KetThucDongChay::Het {
+                        node_id,
+                        cap: cap_hien_tai,
+                    },
+                )
+                .await?,
             });
         }
 
@@ -354,6 +380,38 @@ fn cap_cua_nut(nodes: &[OrgNode], node_id: i64) -> Result<Level, Error> {
         .find(|n| n.id == node_id)
         .map(|n| n.level)
         .ok_or(Error::NutKhongTonTai(node_id))
+}
+
+/// Chốt kết thúc dòng chảy: nếu được phép thì giao data cho một nhân sự cấp 6.
+///
+/// Đây là bước cuối của dòng chảy. Kết thúc dạng `Het` nghĩa là data dừng ở
+/// một nút của cây tổ chức — người nhận mặc định là **quản lý trực tiếp** của
+/// nút đó. Nhưng nếu cấp trên cho phép chia tự động xuống nhân viên và nhóm
+/// đó có nhân sự cấp 6, thì data phải nằm trong tay **nhân viên** — đó mới
+/// là nơi data kết thúc thật sự (`yeucau.md` §3.2.A).
+///
+/// Hàm này không đổi kết quả khi không đủ điều kiện: trả về nguyên `het`.
+async fn ket_thuc_cuoi(
+    snap: &store::TreeSnapshot,
+    valkey: &mut MultiplexedConnection,
+    tree_id: i64,
+    node_id: i64,
+    path: &str,
+    source_id: i64,
+    het: KetThucDongChay,
+) -> Result<KetThucDongChay, Error> {
+    let KetThucDongChay::Het { cap, .. } = het else {
+        return Ok(het);
+    };
+
+    match chon_nhan_su_nhan_duoc(snap, valkey, tree_id, node_id, path, source_id).await? {
+        Some(user_id) => Ok(KetThucDongChay::GiaoNhanSu {
+            node_id,
+            cap,
+            user_id,
+        }),
+        None => Ok(het),
+    }
 }
 
 /// Dựng danh sách đích có trọng số cho SWRR, cho phép trả về rỗng.
@@ -458,8 +516,87 @@ impl From<&DongChay> for Decision {
                 holder_node_id: node_id,
             },
             KetThucDongChay::Het { node_id, .. } => Decision::Assign { node_id },
+            // Data đã tới tay nhân sự cụ thể: nút nhận là nút nhóm chứa họ.
+            KetThucDongChay::GiaoNhanSu { node_id, .. } => Decision::Assign { node_id },
         }
     }
+}
+
+/// Chọn nhân sự cấp 6 nhận data trong nhóm, nếu chính sách cho phép.
+///
+/// Hàm này là **bước cuối** của dòng chảy. Nhân sự cấp 6 không phải nút cây
+/// tổ chức, nên nếu không có bước này thì data dừng ở quản lý nhóm và nhân
+/// viên cấp 6 không bao giờ nhìn thấy data của mình.
+///
+/// Trả `None` khi không được chia tự động xuống nhân viên — khi đó data giữ
+/// ở cấp quản lý, đúng như hành vi cũ.
+///
+/// # Điều kiện
+///
+/// 1. Chính sách hiệu lực tại nút đích có `allow_subordinate_auto_mode = TRUE`.
+/// 2. Chính sách đó có `target_level` là cấp 6 — cấp trên đã cho phép đi tới
+///    tận nhân viên.
+/// 3. Nhóm có ít nhất một nhân sự cấp 6 đang hoạt động.
+async fn chon_nhan_su_nhan_duoc(
+    snap: &store::TreeSnapshot,
+    valkey: &mut MultiplexedConnection,
+    tree_id: i64,
+    node_id: i64,
+    path: &str,
+    source_id: i64,
+) -> Result<Option<String>, Error> {
+    // Chính sách hiệu lực tại nút đích.
+    let scoped = match routing::policy_for_cascade(&snap.policies, path, source_id) {
+        routing::ChinhSach::KhongCo => return Ok(None),
+        routing::ChinhSach::Co(p) => p,
+    };
+
+    // Cấp trên phải cho phép chia tự động xuống nhân viên, và cấp đích phải
+    // là cấp 6. Nếu `target_level` là cấp khác thì dòng chảy đã dừng ở đúng
+    // cấp đích đó — không được đi sâu hơn.
+    if !scoped.policy.allow_subordinate_auto_mode {
+        return Ok(None);
+    }
+    if scoped.policy.target_level != Level::new(6)? {
+        return Ok(None);
+    }
+
+    // Nhân sự hợp lệ trong nhóm.
+    let targets = routing::valid_staff_targets(&snap.staff, node_id);
+    if targets.is_empty() {
+        return Ok(None);
+    }
+
+    // Chia đều theo SWRR. Khoá trạng thái theo **nút nhóm** để mỗi nhóm có
+    // con trỏ quay vòng riêng — nếu dùng chung một khoá thì các nhóm sẽ
+    // tranh nhau data và một nhóm có thể không bao giờ nhận được.
+    //
+    // SWRR làm việc với `i64`, còn nhân sự có mã UUID. Vì vậy ánh xạ mỗi
+    // nhân sự sang một chỉ số vị trí (0, 1, 2...) rồi ánh xạ ngược khi chọn.
+    let weighted: Vec<WeightedTarget> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, _)| WeightedTarget {
+            node_id: i as i64,
+            weight: 1,
+        })
+        .collect();
+
+    let key = swrr_state_key_nhan_su(tree_id, node_id, source_id);
+    let chi_so = state::pick_with_state(valkey, &key, &weighted, |st| {
+        Ok::<i64, Error>(st.next_target())
+    })
+    .await?;
+
+    let idx = usize::try_from(chi_so).map_err(|_| DomainError::KhongCoDichHopLe)?;
+    Ok(targets.get(idx).cloned())
+}
+
+/// Khoá trạng thái SWRR cho bước chọn nhân sự.
+///
+/// Tách khoá riêng với khoá chọn nút để hai vòng quay không lẫn vào nhau.
+fn swrr_state_key_nhan_su(tree_id: i64, node_id: i64, source_id: i64) -> String {
+    format!("apex:dist:swrr:staff:{tree_id}:{node_id}:{source_id}",)
 }
 
 /// Đầu vào của một quyết định phân bổ.

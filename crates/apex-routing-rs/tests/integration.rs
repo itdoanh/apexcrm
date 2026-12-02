@@ -557,6 +557,34 @@ async fn tao_nguoi_dung(iam: &PgPool, active: bool) -> String {
     .expect("tạo người dùng IAM")
 }
 
+/// Tạo một nhân sự cấp 6 thuộc một nút nhóm.
+///
+/// Nhân sự cấp 6 **không phải nút cây tổ chức** — họ là người dùng thuộc một
+/// nút. Đây là điểm khác biệt then chốt so với quản lý (L4/L5) là người dùng
+/// được gán vào `org_nodes.manager_user_id`.
+async fn tao_nhan_su(iam: &PgPool, tree_id: i64, node_id: i64, path: &str, active: bool) -> String {
+    let stt = DEM_CAY.fetch_add(1, Ordering::SeqCst);
+    let email = format!(
+        "ktnhan_su{stt}-{}@kiemthu.apexfintech.test",
+        std::process::id()
+    );
+    let trang_thai = if active { "ACTIVE" } else { "INACTIVE" };
+    sqlx::query_scalar(
+        "INSERT INTO users (email, full_name, status, is_active, tree_id, org_node_id, org_path, level)
+         VALUES ($1, 'Nhân sự kiểm thử', $2, $3, $4, $5, $6::text::ltree, 6)
+         RETURNING id::text",
+    )
+    .bind(&email)
+    .bind(trang_thai)
+    .bind(active)
+    .bind(tree_id)
+    .bind(node_id)
+    .bind(path)
+    .fetch_one(iam)
+    .await
+    .expect("tạo nhân sự cấp 6")
+}
+
 /// Gán hoặc bỏ quản lý trực tiếp của một nút.
 async fn gan_quan_ly(iam: &PgPool, node_id: i64, user: Option<&str>) {
     sqlx::query("UPDATE org_nodes SET manager_user_id = $1::uuid WHERE id = $2")
@@ -1287,4 +1315,317 @@ async fn chinh_sach_o_goc_cay_dung_duoc_khi_nhan_vien_sau_trong_cay_tao_lead() {
         *tu_nut, ceo_node,
         "dòng chảy phải bắt đầu từ nút gốc có chính sách"
     );
+}
+
+/// Tạo chính sách cho phép chia tới tận nhân sự cấp 6.
+///
+/// `allow_subordinate_auto_mode = TRUE` là cờ cho phép cấp trên đẩy data tới
+/// tận nhân viên, và `target_level = 6` nói rõ cấp đích là nhân viên.
+async fn tao_chinh_sach_den_nhan_su(
+    pool: &PgPool,
+    cay: &Cay,
+    scope_node: i64,
+    scope_path: &str,
+    nguon: i64,
+) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO distribution_policies
+         (tree_id, scope_org_node_id, scope_org_path, source_id, defined_by_user_id,
+          defined_by_level, routing_mode, target_level, locked_levels, allow_subordinate_auto_mode)
+         VALUES ($1, $2, $3::text::ltree, $4, gen_random_uuid(), 1, 'AUTO_ROUND_ROBIN', 6, '{}', TRUE)
+         RETURNING id",
+    )
+    .bind(cay.tree_id)
+    .bind(scope_node)
+    .bind(scope_path)
+    .bind(nguon)
+    .fetch_one(pool)
+    .await
+    .expect("tạo chính sách tới nhân sự")
+}
+
+/// Đường dẫn ltree của một nút nhóm trong cây kiểm thử.
+///
+/// Cây kiểm thử có ba nhóm L5: `g5a`, `g5b`, `g5c`.
+fn duong_dan_nhom(vi_tri: usize) -> &'static str {
+    match vi_tri {
+        0 => "t1.d2.b3.p4.g5a",
+        1 => "t1.d2.b3.p4.g5b",
+        _ => "t1.d2.b3.p4.g5c",
+    }
+}
+
+/// Chứng minh dòng chảy đi tới một NHÂN SỰ cụ thể khi cấp trên cho phép.
+///
+/// Đây là điểm mấu chốt của yêu cầu: data phải kết thúc trong tay nhân viên
+/// cấp 6, không phải trong tay quản lý nhóm.
+#[tokio::test]
+async fn dong_chay_ket_thuc_o_nhan_su_khi_cap_tren_cho_phep() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    // GĐ Khối cho phép chia tới tận nhân viên cấp 6.
+    tao_chinh_sach_den_nhan_su(&iam, &cay, cay.gd_node, "t1.d2", nguon).await;
+
+    // Nhân sự phải có ở MỌI nhóm, vì vòng quay ở cấp nhóm có thể rơi vào bất
+    // kỳ nhóm nào. Nếu chỉ một nhóm có nhân sự thì các lượt rơi vào nhóm
+    // trống sẽ dừng ở cấp quản lý.
+    let mut tat_ca = Vec::new();
+    for vi_tri in 0..cay.nhom.len() {
+        tat_ca.push(
+            tao_nhan_su(
+                &iam,
+                cay.tree_id,
+                cay.nhom[vi_tri],
+                duong_dan_nhom(vi_tri),
+                true,
+            )
+            .await,
+        );
+    }
+
+    let dong_chay = route(&iam, &mut valkey, actor_gd(&cay), nguon)
+        .await
+        .expect("dòng chảy thành công");
+
+    let KetThucDongChay::GiaoNhanSu {
+        node_id, user_id, ..
+    } = &dong_chay.ket_thuc
+    else {
+        panic!(
+            "kỳ vọng giao cho nhân sự, thực tế: {:?}",
+            dong_chay.ket_thuc
+        );
+    };
+    assert!(
+        cay.nhom.contains(node_id),
+        "nút nhận phải là một nhóm của cây"
+    );
+    assert!(
+        tat_ca.iter().any(|id| id == user_id),
+        "phải chọn một nhân sự trong nhóm, thực tế: {user_id}"
+    );
+}
+
+/// Chia đều data giữa các nhân sự cấp 6 trong cùng một nhóm.
+///
+/// Vòng quay phải là SWRR thật (lưu trên Valkey), nên mỗi nhân sự nhận
+/// đúng một phần bằng nhau sau đủ nhiều lượt.
+#[tokio::test]
+async fn chia_deu_data_giua_cac_nhan_su_trong_nhom() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    tao_chinh_sach_den_nhan_su(&iam, &cay, cay.gd_node, "t1.d2", nguon).await;
+
+    // Hai nhân sự trong MỌI nhóm. Mỗi nhóm có vòng quay riêng nên tổng số
+    // lead chia đều ra cả ba nhóm trước, rồi mới chia đều trong từng nhóm.
+    let mut nhan_su = Vec::new();
+    for vi_tri in 0..cay.nhom.len() {
+        for _ in 0..2 {
+            nhan_su.push(
+                tao_nhan_su(
+                    &iam,
+                    cay.tree_id,
+                    cay.nhom[vi_tri],
+                    duong_dan_nhom(vi_tri),
+                    true,
+                )
+                .await,
+            );
+        }
+    }
+    assert_eq!(nhan_su.len(), 6, "sáu nhân sự trong ba nhóm");
+
+    let mut dem = std::collections::HashMap::new();
+    for _ in 0..18 {
+        let dong_chay = route(&iam, &mut valkey, actor_gd(&cay), nguon)
+            .await
+            .expect("dòng chảy thành công");
+        let KetThucDongChay::GiaoNhanSu { user_id, .. } = &dong_chay.ket_thuc else {
+            panic!("kỳ vọng giao cho nhân sự");
+        };
+        *dem.entry(user_id.clone()).or_insert(0u32) += 1;
+    }
+    for id in &nhan_su {
+        assert_eq!(
+            dem.get(id),
+            Some(&3),
+            "mỗi nhân sự phải nhận đúng 3 lead, thực tế: {dem:?}"
+        );
+    }
+}
+
+/// Nhân sự đã nghỉ việc không được nhận data.
+#[tokio::test]
+async fn nhan_su_nghi_viec_khong_duoc_nhan_data() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    tao_chinh_sach_den_nhan_su(&iam, &cay, cay.gd_node, "t1.d2", nguon).await;
+
+    // Mỗi nhóm có một nhân sự nghỉ việc và một nhân sự đang làm việc.
+    let mut dang_lam = Vec::new();
+    for vi_tri in 0..cay.nhom.len() {
+        tao_nhan_su(
+            &iam,
+            cay.tree_id,
+            cay.nhom[vi_tri],
+            duong_dan_nhom(vi_tri),
+            false,
+        )
+        .await;
+        dang_lam.push(
+            tao_nhan_su(
+                &iam,
+                cay.tree_id,
+                cay.nhom[vi_tri],
+                duong_dan_nhom(vi_tri),
+                true,
+            )
+            .await,
+        );
+    }
+
+    for _ in 0..12 {
+        let dong_chay = route(&iam, &mut valkey, actor_gd(&cay), nguon)
+            .await
+            .expect("dòng chảy thành công");
+        let KetThucDongChay::GiaoNhanSu { user_id, .. } = &dong_chay.ket_thuc else {
+            panic!("kỳ vọng giao cho nhân sự");
+        };
+        assert!(
+            dang_lam.contains(user_id),
+            "chỉ nhân sự đang làm việc được nhận data, thực tế: {user_id}"
+        );
+    }
+}
+
+/// Khi cấp trên KHÔNG cho phép, data dừng ở cấp quản lý như trước.
+#[tokio::test]
+async fn khong_cho_phep_thi_data_dung_o_cap_quan_ly() {
+    let iam = ket_noi_db().await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    // Chính sách thường: `allow_subordinate_auto_mode = FALSE` (mặc định).
+    tao_chinh_sach(
+        &iam,
+        &cay,
+        cay.gd_node,
+        "t1.d2",
+        Some(nguon),
+        "AUTO_ROUND_ROBIN",
+        5,
+        &[],
+    )
+    .await;
+
+    for vi_tri in 0..cay.nhom.len() {
+        tao_nhan_su(
+            &iam,
+            cay.tree_id,
+            cay.nhom[vi_tri],
+            duong_dan_nhom(vi_tri),
+            true,
+        )
+        .await;
+    }
+
+    let dong_chay = route(&iam, &mut valkey, actor_gd(&cay), nguon)
+        .await
+        .expect("dòng chảy thành công");
+
+    assert!(
+        matches!(dong_chay.ket_thuc, KetThucDongChay::Het { .. }),
+        "không cho phép thì phải dừng ở cấp quản lý, thực tế: {:?}",
+        dong_chay.ket_thuc
+    );
+}
+
+/// Phân bổ thật: lead phải nằm trong tay nhân sự, và sự kiện outbox phải trỏ
+/// đúng người nhận để thông báo "bạn vừa nhận được 1 data mới" tới đúng sale.
+#[tokio::test]
+async fn phan_bo_giao_thang_cho_nhan_su_cap_6() {
+    let iam = ket_noi_db().await;
+    let leads = ket_noi_db_leads("nhan-su").await;
+    let mut valkey = ket_noi_valkey().await;
+    let cay = dung_cay(&iam).await;
+    let nguon = nguon_rieng();
+
+    tao_chinh_sach_den_nhan_su(&iam, &cay, cay.gd_node, "t1.d2", nguon).await;
+
+    // Một nhân sự trong mỗi nhóm, để nhánh nào được chọn thì cũng có người nhận.
+    let mut tat_ca = Vec::new();
+    for vi_tri in 0..cay.nhom.len() {
+        tat_ca.push(
+            tao_nhan_su(
+                &iam,
+                cay.tree_id,
+                cay.nhom[vi_tri],
+                duong_dan_nhom(vi_tri),
+                true,
+            )
+            .await,
+        );
+    }
+
+    let nguoi_so_huu = tao_nguoi_dung(&iam, true).await;
+    let lead_id = tao_lead(&leads, cay.tree_id, &nguoi_so_huu, cay.gd_node, "t1.d2").await;
+
+    let ket_qua = phan_bo_lead(&iam, &leads, &mut valkey, &lead_id, Some(nguon))
+        .await
+        .expect("phân bổ thành công");
+
+    let KetQuaPhanBo::DaGiaoChoNhanSu {
+        node_id,
+        nhan_su_user_id,
+        phien_ban_moi,
+        so_buoc,
+    } = &ket_qua
+    else {
+        panic!("kỳ vọng giao cho nhân sự, thực tế: {ket_qua:?}");
+    };
+    assert!(
+        cay.nhom.contains(node_id),
+        "nút nhận phải là một nhóm của cây"
+    );
+    assert!(
+        tat_ca.iter().any(|id| id == nhan_su_user_id),
+        "chủ sở hữu phải là một nhân sự cấp 6"
+    );
+    assert_eq!(*phien_ban_moi, 2, "version tăng đúng một lần");
+    assert_eq!(*so_buoc, 3, "dòng chảy đi qua L2, L3, L4 rồi tới nhóm L5");
+
+    // Chủ sở hữu trong DB phải là chính nhân sự, không phải quản lý nhóm.
+    let (owner, node, version) = doc_lead_db(&leads, &lead_id).await;
+    assert_eq!(&owner, nhan_su_user_id, "chủ sở hữu phải là nhân sự cấp 6");
+    assert_eq!(node, *node_id, "nút nhận vẫn là nút nhóm");
+    assert_eq!(version, 2);
+
+    // Sự kiện outbox phải trỏ đúng nhân sự nhận, để thông báo tới đúng sale.
+    //
+    // Cột `payload` của `outbox_events` chứa cả phong bì, nên phần nghiệp vụ
+    // nằm ở khoá con `payload`.
+    let nguoi_nhan: Option<(String, String)> = sqlx::query_as(
+        "SELECT payload->'payload'->>'recipient_user_id', payload->'payload'->>'owner_user_id'
+         FROM outbox_events WHERE partition_key = $1 AND event_type = 'crm.leads.distributed'",
+    )
+    .bind(&lead_id)
+    .fetch_optional(&leads)
+    .await
+    .expect("đọc sự kiện outbox");
+    let (recipient, owner_event) = nguoi_nhan.expect("phải có sự kiện phân bổ");
+    assert_eq!(
+        recipient, *nhan_su_user_id,
+        "thông báo phải tới đúng nhân sự"
+    );
+    assert_eq!(owner_event, *nhan_su_user_id);
 }

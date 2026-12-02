@@ -37,6 +37,13 @@ const (
 
 	rawPhone  = "+84912345678"
 	rawPhoneV = "0912345678"
+
+	// testTreeID là cây tổ chức mà mọi người dùng giả lập trong test đều thuộc.
+	//
+	// Danh mục trạng thái và luật SLA là **theo cây** (migration 0015), nên dữ
+	// liệu chèn trực tiếp trong test cũng phải nằm ở cây này, nếu không mọi use
+	// case đọc theo cây sẽ trả về "không tìm thấy".
+	testTreeID = 1
 )
 
 type fixture struct {

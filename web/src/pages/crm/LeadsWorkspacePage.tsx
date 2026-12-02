@@ -1,13 +1,18 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   useLeads,
   useLead,
   useLeadActivities,
   useStatuses,
+  useChangeLeadStatus,
+  useUpdateLead,
+  useAddNote,
   relativeTime,
   formatDateTime,
   statusColor,
   type LeadListItem,
+  type LeadDetail,
+  type Status,
 } from "@/entities/lead/api";
 import { Icon } from "@/shared/ui/Icon";
 import { Card } from "@/shared/ui/Card";
@@ -15,6 +20,7 @@ import { EmptyState, NoResultsState } from "@/shared/ui/EmptyState";
 import { Input } from "@/shared/ui/Input";
 import { SkeletonRegion, SkeletonTable } from "@/shared/ui/Skeleton";
 import { Tabs } from "@/shared/ui/Tabs";
+import { Button } from "@/shared/ui/Button";
 
 /**
  * Khong gian lam viec Sales (docs/07 §7.4, khung thiet ke UI/UX Phan 4).
@@ -353,6 +359,9 @@ function LeadRow({
  * Inspector chi tiet lead (docs/07 §7.4).
  *
  * Ba tab: ghi chu & nhat ky cham soc, thong tin mo rong, thong tin giao dich.
+ *
+ * Day la noi nhan vien cap 6 lam viec voi data cua minh: xem so dien thoai tho,
+ * doi trang thai, sua ten goi nho va ghi chu cham soc — tat ca deu nam o day.
  */
 function LeadInspector({
   leadId,
@@ -364,6 +373,7 @@ function LeadInspector({
   const [tab, setTab] = useState<"timeline" | "info" | "deal">("timeline");
   const leadQuery = useLead(leadId);
   const activitiesQuery = useLeadActivities(leadId);
+  const statusesQuery = useStatuses();
 
   const lead = leadQuery.data;
 
@@ -393,6 +403,16 @@ function LeadInspector({
             <Icon name="x" size={15} />
           </button>
         </div>
+
+        {lead !== undefined ? (
+          <LeadActions
+            lead={lead}
+            statuses={statusesQuery.data ?? []}
+            onChanged={() => {
+              void leadQuery.refetch();
+            }}
+          />
+        ) : null}
       </div>
 
       <Tabs
@@ -408,7 +428,7 @@ function LeadInspector({
 
       <div className="scrollbar-slim max-h-[60vh] overflow-auto p-5">
         {tab === "timeline" ? (
-          <Timeline items={activitiesQuery.data ?? []} />
+          <Timeline leadId={leadId} items={activitiesQuery.data ?? []} />
         ) : tab === "info" ? (
           <InfoPanel info={lead?.info ?? {}} />
         ) : (
@@ -423,10 +443,211 @@ function LeadInspector({
   );
 }
 
-/** Dong thoi gian cham soc, moc theo `lead_activities`. */
+/**
+ * Thanh thao tac cua nhan vien tren lead dang mo.
+ *
+ * Gom ba thao tac ma nhan vien can moi ngay: doi trang thai, sua ten goi nho va
+ * ghi chu cham soc. Mot trong ba thao tac doi trang thai co the tra ve loi
+ * "bam qua som" khi la trang thai dem — thong bao do day la thong bao loi cua
+ * backend, khong phai loi cua he thong.
+ */
+function LeadActions({
+  lead,
+  statuses,
+  onChanged,
+}: {
+  lead: LeadDetail;
+  statuses: Status[];
+  onChanged: () => void;
+}) {
+  const changeStatus = useChangeLeadStatus();
+  const updateLead = useUpdateLead();
+  const addNote = useAddNote();
+
+  const [alias, setAlias] = useState(lead.alias_name);
+  const [note, setNote] = useState("");
+
+  // Lead doi thi khoi tao lai o du lieu moi (alias moi nua).
+  useEffect(() => {
+    setAlias(lead.alias_name);
+  }, [lead.id, lead.alias_name]);
+
+  const [error, setError] = useState<string | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+
+  const activeStatuses = statuses.filter((s) => s.is_active);
+
+  const baoLoi = (err: unknown): void => {
+    setOk(null);
+    setError(err instanceof Error ? err.message : "Thao tác thất bại");
+  };
+
+  const doiTrangThai = async (code: string): Promise<void> => {
+    setError(null);
+    setOk(null);
+    try {
+      const res = await changeStatus.mutateAsync({ leadId: lead.id, statusCode: code });
+      setOk(res.counter_label !== "" ? res.counter_label : res.status_name);
+      onChanged();
+    } catch (err) {
+      baoLoi(err);
+    }
+  };
+
+  const luuAlias = async (): Promise<void> => {
+    setError(null);
+    setOk(null);
+    if (alias === lead.alias_name) {
+      return;
+    }
+    try {
+      await updateLead.mutateAsync({
+        leadId: lead.id,
+        version: lead.version,
+        alias_name: alias,
+      });
+      setOk("Đã lưu tên gợi nhớ");
+      onChanged();
+    } catch (err) {
+      baoLoi(err);
+    }
+  };
+
+  const guiChu = async (): Promise<void> => {
+    setError(null);
+    setOk(null);
+    const noiDung = note.trim();
+    if (noiDung === "") {
+      return;
+    }
+    try {
+      await addNote.mutateAsync({ leadId: lead.id, note: noiDung });
+      setNote("");
+      setOk("Đã ghi chú");
+    } catch (err) {
+      baoLoi(err);
+    }
+  };
+
+  return (
+    <div className="mt-4 flex flex-col gap-4 border-t border-[var(--border-subtle)] pt-4">
+      {/* ---- DOI TRANG THAI ---- */}
+      <section className="flex flex-col gap-2">
+        <label
+          htmlFor={`status-${lead.id}`}
+          className="text-body-compact font-medium text-[var(--text-secondary)]"
+        >
+          Đổi trạng thái
+        </label>
+        <select
+          id={`status-${lead.id}`}
+          value={lead.status}
+          disabled={changeStatus.isPending}
+          onChange={(e) => {
+            void doiTrangThai(e.target.value);
+          }}
+          className="h-[var(--button-height-md)] rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-body-comfortable text-[var(--text-primary)] disabled:opacity-50"
+        >
+          {activeStatuses.map((s) => (
+            <option key={s.code} value={s.code}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+      </section>
+
+      {/* ---- TEN GOI NHO ---- */}
+      <section className="flex flex-col gap-2">
+        <label
+          htmlFor={`alias-${lead.id}`}
+          className="text-body-compact font-medium text-[var(--text-secondary)]"
+        >
+          Tên gợi nhớ
+        </label>
+        <div className="flex gap-2">
+          <Input
+            id={`alias-${lead.id}`}
+            value={alias}
+            onChange={(e) => {
+              setAlias(e.target.value);
+            }}
+            placeholder="Nhập tên gợi nhớ"
+          />
+          <Button
+            size="md"
+            variant="secondary"
+            loading={updateLead.isPending}
+            onClick={() => {
+              void luuAlias();
+            }}
+          >
+            Lưu
+          </Button>
+        </div>
+      </section>
+
+      {/* ---- GHI CHU CHAM SOC ---- */}
+      <section className="flex flex-col gap-2">
+        <label
+          htmlFor={`note-${lead.id}`}
+          className="text-body-compact font-medium text-[var(--text-secondary)]"
+        >
+          Ghi chú chăm sóc
+        </label>
+        <textarea
+          id={`note-${lead.id}`}
+          value={note}
+          rows={3}
+          onChange={(e) => {
+            setNote(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            // Ctrl+Enter la thao tac luu nhanh, theo khung thiet ke §7.4.
+            if (e.ctrlKey && e.key === "Enter") {
+              e.preventDefault();
+              void guiChu();
+            }
+          }}
+          placeholder="Ghi lại kết quả gọi, nội dung trao đổi…"
+          className="rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2.5 text-body-comfortable text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+        />
+        <Button
+          size="md"
+          variant="primary"
+          loading={addNote.isPending}
+          onClick={() => {
+            void guiChu();
+          }}
+        >
+          Ghi chú
+        </Button>
+      </section>
+
+      {error !== null ? (
+        <p className="text-body-compact text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {ok !== null ? (
+        <p className="text-body-compact text-[var(--status-success)]" role="status">
+          {ok}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Dong thoi gian cham soc, moc theo `lead_activities`.
+ *
+ * Ghi chu cua nhan vien nam o dau danh sach, phan con lai la dong thoi gian
+ * bat bien. Noi dung ghi chu hien trong `detail.note`.
+ */
 function Timeline({
+  leadId,
   items,
 }: {
+  leadId: string;
   items: {
     action: string;
     actor_user_id: string;
@@ -434,47 +655,114 @@ function Timeline({
     created_at: string;
   }[];
 }) {
-  if (items.length === 0) {
-    return (
-      <EmptyState
-        title="Chưa có hoạt động"
-        description="Mọi thay đổi trạng thái và ghi chú chăm sóc sẽ xuất hiện tại đây."
-        icon={<Icon name="activity" size={20} />}
-      />
-    );
-  }
+  const addNote = useAddNote();
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const guiChu = async (): Promise<void> => {
+    setError(null);
+    const noiDung = note.trim();
+    if (noiDung === "") {
+      return;
+    }
+    try {
+      await addNote.mutateAsync({ leadId, note: noiDung });
+      setNote("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ghi chú thất bại");
+    }
+  };
+
   return (
-    <ol className="flex flex-col border-l border-[var(--border-subtle)] pl-5">
-      {items.map((item, index) => (
-        <li key={`${item.created_at}-${index}`} className="relative pb-5 last:pb-0">
-          <span
-            aria-hidden="true"
-            className="absolute -left-[25px] top-1.5 inline-block size-2 rounded-full bg-[var(--accent)]"
-          />
-          <p className="text-body-comfortable font-medium text-[var(--text-primary)]">
-            {item.action}
+    <div className="flex flex-col gap-4">
+      {/* ---- O NHAP GHI CHU ---- */}
+      <div className="flex flex-col gap-2">
+        <textarea
+          value={note}
+          rows={2}
+          onChange={(e) => {
+            setNote(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            // Ctrl+Enter la thao tac luu nhanh.
+            if (e.ctrlKey && e.key === "Enter") {
+              e.preventDefault();
+              void guiChu();
+            }
+          }}
+          placeholder="Ghi chú chăm sóc (Ctrl+Enter để lưu)"
+          className="rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2.5 text-body-comfortable text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+        />
+        <Button
+          size="sm"
+          variant="primary"
+          loading={addNote.isPending}
+          onClick={() => {
+            void guiChu();
+          }}
+        >
+          Ghi chú
+        </Button>
+        {error !== null ? (
+          <p className="text-body-compact text-[var(--danger)]" role="alert">
+            {error}
           </p>
-          <p className="text-body-compact mt-0.5 text-[var(--text-muted)]">
-            {item.actor_user_id === "" ? "Hệ thống" : item.actor_user_id} ·{" "}
-            {formatDateTime(item.created_at)}
-          </p>
-          {Object.keys(item.detail).length > 0 ? (
-            <ul className="mt-1.5 flex flex-col gap-0.5">
-              {Object.entries(item.detail).map(([key, value]) => (
-                <li key={key} className="text-body-compact text-[var(--text-secondary)]">
-                  <span className="text-[var(--text-muted)]">{key}: </span>
-                  <span className="numeric">
-                    {typeof value === "object"
-                      ? JSON.stringify(value)
-                      : String(value)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </li>
-      ))}
-    </ol>
+        ) : null}
+      </div>
+
+      {items.length === 0 ? (
+        <EmptyState
+          title="Chưa có hoạt động"
+          description="Mọi thay đổi trạng thái và ghi chú chăm sóc sẽ xuất hiện tại đây."
+          icon={<Icon name="activity" size={20} />}
+        />
+      ) : (
+        <ol className="flex flex-col border-l border-[var(--border-subtle)] pl-5">
+          {items.map((item, index) => (
+            <li key={`${item.created_at}-${index}`} className="relative pb-5 last:pb-0">
+              <span
+                aria-hidden="true"
+                className="absolute -left-[25px] top-1.5 inline-block size-2 rounded-full bg-[var(--accent)]"
+              />
+              <p className="text-body-comfortable font-medium text-[var(--text-primary)]">
+                {item.action}
+              </p>
+              <p className="text-body-compact mt-0.5 text-[var(--text-muted)]">
+                {item.actor_user_id === "" ? "Hệ thống" : item.actor_user_id} ·{" "}
+                {formatDateTime(item.created_at)}
+              </p>
+              {/* Noi dung ghi chu tach rieng, de doc doc lap voi cac truong ky thuat. */}
+              {typeof item.detail.note === "string" && item.detail.note !== "" ? (
+                <p className="mt-1.5 rounded-[var(--radius-control)] bg-[var(--bg-subtle)] p-2.5 text-body-comfortable text-[var(--text-secondary)]">
+                  {item.detail.note}
+                </p>
+              ) : null}
+              {Object.keys(item.detail)
+                .filter((key) => key !== "note")
+                .length > 0 ? (
+                <ul className="mt-1.5 flex flex-col gap-0.5">
+                  {Object.entries(item.detail)
+                    .filter(([key]) => key !== "note")
+                    .map(([key, value]) => (
+                      <li
+                        key={key}
+                        className="text-body-compact text-[var(--text-secondary)]"
+                      >
+                        <span className="text-[var(--text-muted)]">{key}: </span>
+                        <span className="numeric">
+                          {typeof value === "object"
+                            ? JSON.stringify(value)
+                            : String(value)}
+                        </span>
+                      </li>
+                    ))}
+                </ul>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 
