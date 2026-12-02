@@ -230,6 +230,32 @@ dung `utf8.RuneCountInString` de dem ky tu (tieng Viet co dau), `MaxNoteLength =
 - **Chua lam**: kiem chung thu cong tren giao dien web voi du lieu that (da kiem
   chung tang ky chuc nang qua test; phan giao dien can nguoi dung xac nhan).
 
+## 7. Commit va dong bo hai remote (03/12/2026)
+
+PO duyet commit + dong bo.
+
+| Buoc | Ket qua |
+|---|---|
+| `git add` 18 file cua phien nay | Khong co file ngoai le (khong `.env`, khong token) |
+| `git commit -F` (nhan danh `itdoanh <157219955+itdoanh@users.noreply.github.com>`) | Commit `d8d43bb` — "feat: giao data truc tiep cho nhan su cap 6 va them ghi chu cham soc" |
+| `python scripts/sync_remotes.py --dry-run` | Cay len `apexfintech`: **562 file**, da lo `.ai`, `.cursor`, `AGENTS.md`, `docs/PENDING-QUESTIONS*.md`, `yeucau.md` |
+| `python scripts/sync_remotes.py` | Tao commit public `137e1d7`; da day `main:main` len `itdoanh`, `public:main` len `apexfintech` |
+
+**Kiem chung sau khi day ( tren cay da day, khong phai local):**
+
+- `git ls-tree -r apexfintech/main` = **562 file**; quet toan bo cay (ke ca
+  comment trong ma nguon) **khong co mot tham chieu nao** toi `yeucau.md`,
+  `.ai/`, `AGENTS.md`, `docs/PENDING-QUESTIONS` ⇒ khong lo thong tin file noi bo.
+- `git ls-tree -r itdoanh/main` = **624 file**; van con day du `.ai/logs/`,
+  `AGENTS.md`, `yeucau.md` (chi `itdoanh` moi duoc co).
+- Cac file moi (`services/leads/internal/service/note.go`,
+  `internal/transport/httpapi/note.go`, `note_test.go`) co tren **ca hai** remote.
+- `git ls-remote`: `apexfintech/main` = `137e1d7`, `itdoanh/main` = `d8d43bb`.
+
+**Khac biet ghi nhat ky:** commit tren remote `apexfintech` khong phai commit
+`d8d43bb` ma la `137e1d7` — do `scripts/sync_remotes.py` tao commit moi tren
+nhanh `public` (khong sao chep lich su `main`) theo quy tac skill 10.
+
 ## 7. Cap nhat trang thai he thong
 
 Xem `.ai/skills/12-trang-thai-he-thong.md`.
