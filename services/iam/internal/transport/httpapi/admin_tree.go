@@ -70,14 +70,14 @@ type adminTreeUserDTO struct {
 
 func toAdminTreeNodeDTO(n domain.NodeWithHeadcount) adminTreeNodeDTO {
 	return adminTreeNodeDTO{
-		ID:                 n.ID,
-		TreeID:             n.TreeID,
-		OrgPath:            n.OrgPath,
-		NodeName:           n.NodeName,
-		DepartmentFunction: n.DepartmentFunction,
-		Headcount:          n.Headcount,
-		ManagerUserID:      n.ManagerUserID,
-		ManagerFullName:    n.ManagerFullName,
+		ID:                  n.ID,
+		TreeID:              n.TreeID,
+		OrgPath:             n.OrgPath,
+		NodeName:            n.NodeName,
+		DepartmentFunction:  n.DepartmentFunction,
+		Headcount:           n.Headcount,
+		ManagerUserID:       n.ManagerUserID,
+		ManagerFullName:     n.ManagerFullName,
 		ManagerEmployeeCode: n.ManagerEmployeeCode,
 	}
 }
@@ -443,10 +443,10 @@ func (h *Handler) AdminSetTreeNodeFeatureFlag(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":    true,
+		"success":     true,
 		"org_node_id": nodeID,
-		"key":        key,
-		"enabled":    req.Enabled,
+		"key":         key,
+		"enabled":     req.Enabled,
 	})
 }
 

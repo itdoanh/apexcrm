@@ -248,16 +248,16 @@ func (s *Service) AdminTreeFunnel(ctx context.Context, treeID int64, sourceID in
 		return AdminTreeFunnelView{}, fmt.Errorf("tính phễu chuyển đổi của cây: %w", err)
 	}
 	view := AdminTreeFunnelView{
-		TreeID:         treeID,
-		TotalLeads:     funnel.TotalLeads,
-		ReachedOut:     funnel.ReachedOut,
-		Learned:        funnel.Learned,
-		Deposited:      funnel.Deposited,
-		Converted:      funnel.Converted,
-		OpenedAccount:  funnel.OpenedAccount,
-		Traded:         funnel.Traded,
-		TotalSpend:     funnel.TotalSpend,
-		TotalRevenue:   funnel.TotalRevenue,
+		TreeID:        treeID,
+		TotalLeads:    funnel.TotalLeads,
+		ReachedOut:    funnel.ReachedOut,
+		Learned:       funnel.Learned,
+		Deposited:     funnel.Deposited,
+		Converted:     funnel.Converted,
+		OpenedAccount: funnel.OpenedAccount,
+		Traded:        funnel.Traded,
+		TotalSpend:    funnel.TotalSpend,
+		TotalRevenue:  funnel.TotalRevenue,
 	}
 	if from != nil {
 		view.From = from.UTC().Format("2006-01-02T15:04:05Z07:00")

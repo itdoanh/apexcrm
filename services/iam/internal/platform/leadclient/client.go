@@ -73,22 +73,22 @@ func New(baseURL, token string, timeout time.Duration) (*Client, error) {
 //
 // Cột SĐT thô không có trong cấu trúc này: service Lead chỉ trả SĐT đã che.
 type Lead struct {
-	ID                 string `json:"id"`
-	TreeID             int64  `json:"tree_id"`
-	PhoneMasked        string `json:"phone_masked"`
-	AliasName          string `json:"alias_name"`
-	SourceCode         string `json:"source_code"`
-	SourceID           *int64 `json:"source_id"`
-	Status             string `json:"status"`
-	OwnerUserID        string `json:"owner_user_id"`
-	OwnerOrgPath       string `json:"owner_org_path"`
-	IsInPool           bool   `json:"is_in_pool"`
-	PoolOrgPath        string `json:"pool_org_path"`
-	IsConvertedCustomer bool  `json:"is_converted_customer"`
-	IsOrphanHold       bool   `json:"is_orphan_hold"`
-	OrphanHoldUserID   string `json:"orphan_hold_user_id"`
-	CreatedAt          string `json:"created_at"`
-	UpdatedAt          string `json:"updated_at"`
+	ID                  string `json:"id"`
+	TreeID              int64  `json:"tree_id"`
+	PhoneMasked         string `json:"phone_masked"`
+	AliasName           string `json:"alias_name"`
+	SourceCode          string `json:"source_code"`
+	SourceID            *int64 `json:"source_id"`
+	Status              string `json:"status"`
+	OwnerUserID         string `json:"owner_user_id"`
+	OwnerOrgPath        string `json:"owner_org_path"`
+	IsInPool            bool   `json:"is_in_pool"`
+	PoolOrgPath         string `json:"pool_org_path"`
+	IsConvertedCustomer bool   `json:"is_converted_customer"`
+	IsOrphanHold        bool   `json:"is_orphan_hold"`
+	OrphanHoldUserID    string `json:"orphan_hold_user_id"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 // Commission là một dòng sổ cái hoa hồng trả về từ service Lead.
@@ -110,16 +110,16 @@ type Commission struct {
 
 // Funnel là số liệu phễu chuyển đổi của một cây.
 type Funnel struct {
-	TreeID         int64  `json:"tree_id"`
-	TotalLeads     int    `json:"total_leads"`
-	ReachedOut     int    `json:"reached_out"`
-	Learned        int    `json:"learned"`
-	Deposited      int    `json:"deposited"`
-	Converted      int    `json:"converted"`
-	OpenedAccount  int    `json:"opened_account"`
-	Traded         int    `json:"traded"`
-	TotalSpend     string `json:"total_spend"`
-	TotalRevenue   string `json:"total_revenue"`
+	TreeID        int64  `json:"tree_id"`
+	TotalLeads    int    `json:"total_leads"`
+	ReachedOut    int    `json:"reached_out"`
+	Learned       int    `json:"learned"`
+	Deposited     int    `json:"deposited"`
+	Converted     int    `json:"converted"`
+	OpenedAccount int    `json:"opened_account"`
+	Traded        int    `json:"traded"`
+	TotalSpend    string `json:"total_spend"`
+	TotalRevenue  string `json:"total_revenue"`
 }
 
 // LeadPage là một trang lead kèm con trỏ trang sau.

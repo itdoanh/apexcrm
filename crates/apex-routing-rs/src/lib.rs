@@ -76,8 +76,9 @@ impl DongChay {
     /// Nút cuối cùng data chạm tới.
     pub fn nut_cuoi(&self) -> i64 {
         match self.ket_thuc {
-            KetThucDongChay::DungLai { node_id, .. }
-            | KetThucDongChay::Het { node_id, .. } => node_id,
+            KetThucDongChay::DungLai { node_id, .. } | KetThucDongChay::Het { node_id, .. } => {
+                node_id
+            }
         }
     }
 
@@ -136,12 +137,7 @@ pub async fn route_tren_snap(
     actor: Actor<'_>,
     source_id: i64,
 ) -> Result<DongChay, Error> {
-    routing::check_locked_by_ancestor(
-        &snap.policies,
-        actor.path,
-        actor.level,
-        source_id,
-    )?;
+    routing::check_locked_by_ancestor(&snap.policies, actor.path, actor.level, source_id)?;
 
     let mut buoc: Vec<Buoc> = Vec::new();
 
@@ -241,9 +237,12 @@ pub async fn route_tren_snap(
         if scoped.policy.routing_mode == RoutingMode::AutoWeighted {
             let dich_da_cau_hinh = swrr_targets_cho_phep_rong(snap, scoped);
             if !dich_da_cau_hinh.is_empty() {
-                let den_nut = state::pick_with_state(valkey, &key_swrr(actor.tree_id, node_id, source_id), &dich_da_cau_hinh, |st| {
-                    Ok::<i64, Error>(st.next_target())
-                })
+                let den_nut = state::pick_with_state(
+                    valkey,
+                    &key_swrr(actor.tree_id, node_id, source_id),
+                    &dich_da_cau_hinh,
+                    |st| Ok::<i64, Error>(st.next_target()),
+                )
                 .await?;
                 let Some(node_dich) = snap.nodes.iter().find(|n| n.id == den_nut) else {
                     return Err(DomainError::KhongCoDichHopLe.into());
@@ -428,9 +427,7 @@ fn swrr_targets(
 /// gắn với chính sách, để hai chính sách cùng nút — một theo nguồn cụ thể và
 /// một theo mọi nguồn — không đụng trạng thái của nhau.
 fn swrr_state_key(tree_id: i64, node_id_hien_tai: i64, source_id: i64) -> String {
-    format!(
-        "apex:dist:swrr:{tree_id}:{node_id_hien_tai}:{source_id}",
-    )
+    format!("apex:dist:swrr:{tree_id}:{node_id_hien_tai}:{source_id}",)
 }
 
 /// Tên gọi ngắn cho khoá trạng thái SWRR, dùng tại chỗ.
@@ -457,9 +454,9 @@ pub enum Decision {
 impl From<&DongChay> for Decision {
     fn from(dong: &DongChay) -> Self {
         match dong.ket_thuc {
-            KetThucDongChay::DungLai { node_id, .. } => {
-                Decision::HoldForManual { holder_node_id: node_id }
-            }
+            KetThucDongChay::DungLai { node_id, .. } => Decision::HoldForManual {
+                holder_node_id: node_id,
+            },
             KetThucDongChay::Het { node_id, .. } => Decision::Assign { node_id },
         }
     }
@@ -616,9 +613,18 @@ mod tests {
         let (buoc, ket_thuc) = chay(&nodes, &policies, "t1.d2.b3", 3).unwrap();
         assert_eq!(
             ket_thuc,
-            KetThucDongChay::DungLai { node_id: 3, cap: lv(3) }
+            KetThucDongChay::DungLai {
+                node_id: 3,
+                cap: lv(3)
+            }
         );
-        assert_eq!(buoc, vec![Buoc::DungLai { node_id: 3, cap: lv(3) }]);
+        assert_eq!(
+            buoc,
+            vec![Buoc::DungLai {
+                node_id: 3,
+                cap: lv(3)
+            }]
+        );
     }
 
     /// Chế độ thủ công ở một cấp giữ data ở đúng cấp đó, không phải nút người tạo.
@@ -637,10 +643,16 @@ mod tests {
         let (buoc, ket_thuc) = chay(&nodes, &policies, "t1.d2.b3.p4.g5", 5).unwrap();
         assert_eq!(
             ket_thuc,
-            KetThucDongChay::DungLai { node_id: 2, cap: lv(2) }
+            KetThucDongChay::DungLai {
+                node_id: 2,
+                cap: lv(2)
+            }
         );
         // Data dừng ở L2, không phải ở nút của người tạo.
-        assert!(matches!(buoc.last(), Some(Buoc::DungLai { node_id: 2, .. })));
+        assert!(matches!(
+            buoc.last(),
+            Some(Buoc::DungLai { node_id: 2, .. })
+        ));
     }
 
     /// Cấp bật tự động thì data được đẩy xuống tiếp, dừng ở cấp không bật.
@@ -655,7 +667,10 @@ mod tests {
         let (buoc, ket_thuc) = chay(&nodes, &policies, "t1", 1).unwrap();
         assert_eq!(
             ket_thuc,
-            KetThucDongChay::DungLai { node_id: 3, cap: lv(3) }
+            KetThucDongChay::DungLai {
+                node_id: 3,
+                cap: lv(3)
+            }
         );
         // Hai bước đẩy xuống (t1 -> t1.d2 -> t1.d2.b3) rồi dừng.
         let buoc_day = buoc
@@ -673,12 +688,25 @@ mod tests {
             scoped("t1", 1, policy(RoutingMode::AutoRoundRobin, 2, &[])),
             scoped("t1.d2", 2, policy(RoutingMode::AutoRoundRobin, 3, &[])),
             scoped("t1.d2.b3", 3, policy(RoutingMode::AutoRoundRobin, 4, &[])),
-            scoped("t1.d2.b3.p4", 4, policy(RoutingMode::AutoRoundRobin, 5, &[])),
+            scoped(
+                "t1.d2.b3.p4",
+                4,
+                policy(RoutingMode::AutoRoundRobin, 5, &[]),
+            ),
         ];
         let (buoc, ket_thuc) = chay(&nodes, &policies, "t1", 1).unwrap();
         // Nút cuối là nhóm L5, không còn nút con cấp 6 nên dòng chảy dừng.
-        assert_eq!(ket_thuc, KetThucDongChay::Het { node_id: 5, cap: lv(5) });
-        assert!(matches!(buoc.last(), Some(Buoc::KetThuc { node_id: 5, .. })));
+        assert_eq!(
+            ket_thuc,
+            KetThucDongChay::Het {
+                node_id: 5,
+                cap: lv(5)
+            }
+        );
+        assert!(matches!(
+            buoc.last(),
+            Some(Buoc::KetThuc { node_id: 5, .. })
+        ));
     }
 
     /// Chính sách ở tổ tiên được kế thừa khi nút hiện tại không có chính sách riêng.
@@ -695,7 +723,13 @@ mod tests {
         let policies = vec![scoped("t1", 1, policy(RoutingMode::AutoRoundRobin, 5, &[]))];
         // Người tạo lead đứng ở L3, nhưng dòng chảy bắt đầu ở gốc L1.
         let (buoc, ket_thuc) = chay(&nodes, &policies, "t1.d2.b3", 3).unwrap();
-        assert_eq!(ket_thuc, KetThucDongChay::Het { node_id: 5, cap: lv(5) });
+        assert_eq!(
+            ket_thuc,
+            KetThucDongChay::Het {
+                node_id: 5,
+                cap: lv(5)
+            }
+        );
         assert_eq!(
             buoc,
             vec![

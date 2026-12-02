@@ -63,16 +63,16 @@ func adminTreeID(r *http.Request) (int64, error) {
 
 // treePolicyDTO là dạng trả về của một dòng chính sách cấp cây.
 type treePolicyDTO struct {
-	ID         int64      `json:"id"`
-	TreeID     int64      `json:"tree_id"`
-	EventCode  string     `json:"event_code"`
-	DefinedBy  string     `json:"defined_by_admin_id"`
-	IsEnabled  bool       `json:"is_enabled"`
-	Delivery   string     `json:"delivery_mode"`
-	Channels   channelDTO `json:"channels"`
-	LockSub    bool       `json:"lock_subordinate_override"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	ID        int64      `json:"id"`
+	TreeID    int64      `json:"tree_id"`
+	EventCode string     `json:"event_code"`
+	DefinedBy string     `json:"defined_by_admin_id"`
+	IsEnabled bool       `json:"is_enabled"`
+	Delivery  string     `json:"delivery_mode"`
+	Channels  channelDTO `json:"channels"`
+	LockSub   bool       `json:"lock_subordinate_override"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // toTreePolicyDTO chuyển kiểu domain sang dạng trả về cho client.

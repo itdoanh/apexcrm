@@ -29,8 +29,7 @@ const LEADS_SCHEMA_0002: &str =
     include_str!("../../../services/leads/migrations/0002_import_webhook.sql");
 const LEADS_SCHEMA_0003: &str =
     include_str!("../../../services/leads/migrations/0003_lead_source.sql");
-const LEADS_SCHEMA_0004: &str =
-    include_str!("../../../services/leads/migrations/0004_pool.sql");
+const LEADS_SCHEMA_0004: &str = include_str!("../../../services/leads/migrations/0004_pool.sql");
 const LEADS_SCHEMA_0006: &str =
     include_str!("../../../services/leads/migrations/0006_status_dong.sql");
 const LEADS_SCHEMA_0014: &str =
@@ -158,7 +157,11 @@ async fn ap_dung_schema_leads_mot_lan(pool: &PgPool) {
         ("leads", "leads", LEADS_SCHEMA),
         ("lead_sources", "lead_sources", LEADS_SCHEMA_0002),
         ("leads.source_id", "leads.source_id", LEADS_SCHEMA_0003),
-        ("leads.status_version", "leads.status_version", LEADS_SCHEMA_0004),
+        (
+            "leads.status_version",
+            "leads.status_version",
+            LEADS_SCHEMA_0004,
+        ),
         ("lead_activities", "lead_activities", LEADS_SCHEMA_0006),
         ("lead_holds", "lead_holds", LEADS_SCHEMA_0014),
     ] {
@@ -983,7 +986,10 @@ async fn che_do_thu_cong_dua_lead_vao_hop_thu() {
         dem_outbox(&leads, &lead_id, "crm.leads.hold_enqueued").await,
         1
     );
-    assert_eq!(dem_nhat_ky(&leads, &lead_id, "CHO_PHAN_BO_THU_CONG").await, 1);
+    assert_eq!(
+        dem_nhat_ky(&leads, &lead_id, "CHO_PHAN_BO_THU_CONG").await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -1017,7 +1023,10 @@ async fn che_do_thu_cong_khong_dua_lead_vao_hop_thu_hai_lan() {
 
     // Một data chỉ nằm trong một hộp thư.
     assert_eq!(dem_hop_thu(&leads, &lead_id).await, 1);
-    assert_eq!(dem_nhat_ky(&leads, &lead_id, "CHO_PHAN_BO_THU_CONG").await, 1);
+    assert_eq!(
+        dem_nhat_ky(&leads, &lead_id, "CHO_PHAN_BO_THU_CONG").await,
+        1
+    );
 }
 
 // --- Kiểm thử dòng chảy nhiều tầng -------------------------------------
@@ -1162,7 +1171,10 @@ async fn dong_chay_đi_qua_nhieu_cap() {
         .iter()
         .filter(|b| matches!(b, Buoc::DayXuong { .. }))
         .count();
-    assert_eq!(buoc_day, 3, "phải có ba bước đẩy xuống: L2→L3, L3→L4, L4→L5");
+    assert_eq!(
+        buoc_day, 3,
+        "phải có ba bước đẩy xuống: L2→L3, L3→L4, L4→L5"
+    );
 
     // Bước đầu đi từ L2 (nút có chính sách cao nhất), không phải từ nút của
     // người tạo lead.
@@ -1186,7 +1198,10 @@ async fn dong_chay_đi_qua_nhieu_cap() {
 
     // Kết thúc ở một nhóm L5.
     let KetThucDongChay::Het { node_id, cap } = dong_chay.ket_thuc else {
-        panic!("kỳ vọng kết thúc bằng giao cho quản lý, nhận {:?}", dong_chay.ket_thuc);
+        panic!(
+            "kỳ vọng kết thúc bằng giao cho quản lý, nhận {:?}",
+            dong_chay.ket_thuc
+        );
     };
     assert!(cay.nhom.contains(&node_id), "phải kết thúc ở một nhóm L5");
     assert_eq!(cap, lv(5));
@@ -1200,16 +1215,7 @@ async fn dong_chay_dung_lai_ngay_tai_cap_bat_tay() {
     let cay = dung_cay(&iam).await;
     let nguon = nguon_rieng();
 
-    tao_chinh_sach_tai(
-        &iam,
-        &cay,
-        cay.gd_node,
-        "t1.d2",
-        Some(nguon),
-        "MANUAL",
-        3,
-    )
-    .await;
+    tao_chinh_sach_tai(&iam, &cay, cay.gd_node, "t1.d2", Some(nguon), "MANUAL", 3).await;
 
     let dong_chay = route(&iam, &mut valkey, actor_gd(&cay), nguon)
         .await
@@ -1222,7 +1228,10 @@ async fn dong_chay_dung_lai_ngay_tai_cap_bat_tay() {
     assert_eq!(cap, lv(2));
     // Không có bước đẩy xuống nào.
     assert!(
-        dong_chay.buoc.iter().all(|b| !matches!(b, Buoc::DayXuong { .. })),
+        dong_chay
+            .buoc
+            .iter()
+            .all(|b| !matches!(b, Buoc::DayXuong { .. })),
         "cấp bật tay không được đẩy data xuống dưới"
     );
 }
@@ -1236,13 +1245,12 @@ async fn chinh_sach_o_goc_cay_dung_duoc_khi_nhan_vien_sau_trong_cay_tao_lead() {
     let cay = dung_cay(&iam).await;
     let nguon = nguon_rieng();
 
-    let ceo_node: i64 = sqlx::query_scalar(
-        "SELECT id FROM org_nodes WHERE tree_id = $1 AND org_path::text = 't1'",
-    )
-    .bind(cay.tree_id)
-    .fetch_one(&iam)
-    .await
-    .expect("tìm nút gốc");
+    let ceo_node: i64 =
+        sqlx::query_scalar("SELECT id FROM org_nodes WHERE tree_id = $1 AND org_path::text = 't1'")
+            .bind(cay.tree_id)
+            .fetch_one(&iam)
+            .await
+            .expect("tìm nút gốc");
     tao_chinh_sach_tai(
         &iam,
         &cay,

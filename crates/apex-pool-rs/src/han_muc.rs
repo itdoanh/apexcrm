@@ -4,8 +4,8 @@
 //! đọc được trạng thái thật. Service Go gọi xuống đây để dựng banner hạn mức
 //! (`docs/07` §7.5).
 
-use redis::aio::MultiplexedConnection;
 use redis::AsyncCommands;
+use redis::aio::MultiplexedConnection;
 use sqlx::PgPool;
 
 use crate::{ChinhSachHanMuc, Error, NguoiGoi, kho, lua, store};

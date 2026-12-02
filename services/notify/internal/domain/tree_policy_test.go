@@ -6,13 +6,13 @@ import "testing"
 func treeCandidate(eventCode string, enabled bool, delivery DeliveryMode, lock bool) *TreePolicyCandidate {
 	return &TreePolicyCandidate{
 		TreePolicy: TreePolicy{
-			TreeID:          7,
-			EventCode:       eventCode,
+			TreeID:           7,
+			EventCode:        eventCode,
 			DefinedByAdminID: "11111111-1111-4111-8111-111111111111",
-			IsEnabled:       enabled,
-			Delivery:        delivery,
-			Channels:        DefaultChannels(),
-			LockSubordinate: lock,
+			IsEnabled:        enabled,
+			Delivery:         delivery,
+			Channels:         DefaultChannels(),
+			LockSubordinate:  lock,
 		},
 	}
 }
@@ -121,10 +121,10 @@ func TestPhanGiaiTauCayTatThongBao(t *testing.T) {
 // TestValidateTreePolicy kiem tra rang buoc cua chinh sach cap cay.
 func TestValidateTreePolicy(t *testing.T) {
 	valid := TreePolicy{
-		TreeID:          7,
-		EventCode:       "manual_data_arrived",
+		TreeID:           7,
+		EventCode:        "manual_data_arrived",
 		DefinedByAdminID: "11111111-1111-4111-8111-111111111111",
-		Delivery:        DeliveryRealtime,
+		Delivery:         DeliveryRealtime,
 	}
 	if err := ValidateTreePolicy(&valid); err != nil {
 		t.Fatalf("chính sách cây hợp lệ: %v", err)

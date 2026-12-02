@@ -211,7 +211,12 @@ async fn ghi_nhat_ky_cac_buoc(
     dong_chay: &crate::DongChay,
 ) -> Result<(), Error> {
     for buoc in &dong_chay.buoc {
-        let Buoc::DayXuong { tu_nut, den_nut, cap_nhan } = buoc else {
+        let Buoc::DayXuong {
+            tu_nut,
+            den_nut,
+            cap_nhan,
+        } = buoc
+        else {
             continue;
         };
 
@@ -240,12 +245,8 @@ async fn ghi_nhat_ky_cac_buoc(
         let Some(quan_ly) = store::find_direct_manager(iam, *tu_nut).await? else {
             continue;
         };
-        let path = store::node_path(iam, *den_nut)
-            .await?
-            .unwrap_or_default();
-        let path_nguon = store::node_path(iam, *tu_nut)
-            .await?
-            .unwrap_or_default();
+        let path = store::node_path(iam, *den_nut).await?.unwrap_or_default();
+        let path_nguon = store::node_path(iam, *tu_nut).await?.unwrap_or_default();
         phat_su_kien_day_xuong(leads, lead, &quan_ly, &path, &path_nguon, *den_nut).await?;
     }
     Ok(())
@@ -563,12 +564,11 @@ async fn cho_lead_vao_hop_thu(
     let mut tx = leads.begin().await?;
 
     // Lead đã nằm trong hộp thư rồi thì không thêm lần nữa.
-    let da_co: Option<(String,)> = sqlx::query_as(
-        "SELECT status FROM lead_holds WHERE lead_id = $1::uuid FOR UPDATE",
-    )
-    .bind(&lead.lead_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let da_co: Option<(String,)> =
+        sqlx::query_as("SELECT status FROM lead_holds WHERE lead_id = $1::uuid FOR UPDATE")
+            .bind(&lead.lead_id)
+            .fetch_optional(&mut *tx)
+            .await?;
     if let Some((trang_thai,)) = da_co {
         if trang_thai == "PENDING" {
             tx.rollback().await?;

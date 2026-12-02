@@ -47,9 +47,7 @@ async fn ket_noi_db() -> PgPool {
         .max_connections(4)
         .after_connect(|conn, _| {
             Box::pin(async move {
-                sqlx::query(DAT_SEARCH_PATH)
-                    .execute(conn)
-                    .await?;
+                sqlx::query(DAT_SEARCH_PATH).execute(conn).await?;
                 Ok(())
             })
         })

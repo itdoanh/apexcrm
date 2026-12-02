@@ -147,10 +147,7 @@ pub enum Buoc {
     ///
     /// `node_id` là nút **giữ** hộp thư — tức là nút có chính sách `MANUAL`,
     /// không phải nút của người tạo lead.
-    DungLai {
-        node_id: i64,
-        cap: Level,
-    },
+    DungLai { node_id: i64, cap: Level },
     /// Dòng chảy kết thúc: data dừng ở nút `node_id`, người nhận là quản lý
     /// trực tiếp của nút đó.
     KetThuc { node_id: i64, cap: Level },
@@ -270,7 +267,8 @@ pub fn cap_tran_cua_duong_dien(
     policies: &[ScopedPolicy],
     node_path: &str,
     source_id: i64,
-) -> Option<Level> {    let mut tran: Option<Level> = None;
+) -> Option<Level> {
+    let mut tran: Option<Level> = None;
     let segments: Vec<&str> = node_path.split('.').collect();
     for do_dai in 1..=segments.len() {
         let path = segments[..do_dai].join(".");
@@ -450,8 +448,8 @@ pub fn cascade<C: ChonDich>(
     // (xem [`cap_tran_cua_duong_dien`]). Nhờ vậy một chính sách ở gốc với
     // `target_level` thấp không chặn được các chính sách sâu hơn — mỗi cấp
     // vẫn có quyền quyết định.
-    let mut cap_tran = cap_tran_cua_duong_dien(policies, &path, source_id)
-        .unwrap_or(entry.policy.target_level);
+    let mut cap_tran =
+        cap_tran_cua_duong_dien(policies, &path, source_id).unwrap_or(entry.policy.target_level);
 
     loop {
         if buoc.len() >= MAX_BUOC {
@@ -522,7 +520,13 @@ pub fn cascade<C: ChonDich>(
                 node_id,
                 cap: cap_hien_tai,
             });
-            return Ok((buoc, KetThucDongChay::Het { node_id, cap: cap_hien_tai }));
+            return Ok((
+                buoc,
+                KetThucDongChay::Het {
+                    node_id,
+                    cap: cap_hien_tai,
+                },
+            ));
         }
 
         let Some(den_nut) = chon.chon(node_id, &targets) else {

@@ -469,13 +469,9 @@ pub async fn hen_cho_lead(
     khoa: &str,
     nguon: &NguonHen,
 ) -> Result<usize, Error> {
-    let luat_list = doc_luat_theo_trang_thai(
-        leads,
-        nguon.tree_id,
-        &nguon.status_code,
-        nguon.counter_step,
-    )
-    .await?;
+    let luat_list =
+        doc_luat_theo_trang_thai(leads, nguon.tree_id, &nguon.status_code, nguon.counter_step)
+            .await?;
 
     let mut so_hen = 0_usize;
     for luat in luat_list {

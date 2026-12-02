@@ -148,22 +148,22 @@ func (h *Handler) AdminListTreeLeads(w http.ResponseWriter, r *http.Request) {
 // toAdminLeadDTO chuyển lead thành DTO cho tầng quản trị.
 func toAdminLeadDTO(l domain.Lead) adminLeadDTO {
 	return adminLeadDTO{
-		ID:                 l.ID,
-		TreeID:             l.TreeID,
-		PhoneMasked:        l.PhoneMasked,
-		AliasName:          l.AliasName,
-		SourceCode:         l.SourceCode,
-		SourceID:           l.SourceID,
-		Status:             l.Status,
-		OwnerUserID:        l.OwnerUserID,
-		OwnerOrgPath:       l.OwnerOrgPath,
-		IsInPool:           l.IsInPool,
-		PoolOrgPath:        l.PoolOrgPath,
+		ID:                  l.ID,
+		TreeID:              l.TreeID,
+		PhoneMasked:         l.PhoneMasked,
+		AliasName:           l.AliasName,
+		SourceCode:          l.SourceCode,
+		SourceID:            l.SourceID,
+		Status:              l.Status,
+		OwnerUserID:         l.OwnerUserID,
+		OwnerOrgPath:        l.OwnerOrgPath,
+		IsInPool:            l.IsInPool,
+		PoolOrgPath:         l.PoolOrgPath,
 		IsConvertedCustomer: l.IsConvertedCustomer,
-		IsOrphanHold:       l.IsOrphanHold,
-		OrphanHoldUserID:   l.OrphanHoldUserID,
-		CreatedAt:          l.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
-		UpdatedAt:          l.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
+		IsOrphanHold:        l.IsOrphanHold,
+		OrphanHoldUserID:    l.OrphanHoldUserID,
+		CreatedAt:           l.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
+		UpdatedAt:           l.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
 	}
 }
 

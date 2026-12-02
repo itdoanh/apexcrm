@@ -100,13 +100,13 @@ func (s *Service) SetTreePolicy(
 	}
 
 	p := domain.TreePolicy{
-		TreeID:          treeID,
-		EventCode:       in.EventCode,
+		TreeID:           treeID,
+		EventCode:        in.EventCode,
 		DefinedByAdminID: adminID,
-		IsEnabled:       in.IsEnabled,
-		Delivery:        in.Delivery,
-		Channels:        in.Channels,
-		LockSubordinate: in.LockSubordinate,
+		IsEnabled:        in.IsEnabled,
+		Delivery:         in.Delivery,
+		Channels:         in.Channels,
+		LockSubordinate:  in.LockSubordinate,
 	}
 	if err := domain.ValidateTreePolicy(&p); err != nil {
 		return domain.TreePolicy{}, err

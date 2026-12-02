@@ -68,15 +68,15 @@ func New(baseURL, token string, timeout time.Duration) (*Client, error) {
 
 // TreePolicy là một dòng chính sách thông báo cấp cây trả về từ service Thông báo.
 type TreePolicy struct {
-	ID         int64  `json:"id"`
-	TreeID     int64  `json:"tree_id"`
-	EventCode  string `json:"event_code"`
-	DefinedBy  string `json:"defined_by_admin_id"`
-	IsEnabled  bool   `json:"is_enabled"`
-	Delivery   string `json:"delivery_mode"`
-	LockSub    bool   `json:"lock_subordinate_override"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	ID        int64  `json:"id"`
+	TreeID    int64  `json:"tree_id"`
+	EventCode string `json:"event_code"`
+	DefinedBy string `json:"defined_by_admin_id"`
+	IsEnabled bool   `json:"is_enabled"`
+	Delivery  string `json:"delivery_mode"`
+	LockSub   bool   `json:"lock_subordinate_override"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // TreePolicyInput là dữ liệu đặt chính sách thông báo cấp cây.

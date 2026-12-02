@@ -67,7 +67,7 @@ func Load(lookup func(string) string) (Config, error) {
 		ClickHouseUser:     strings.TrimSpace(lookup("AUDIT_CLICKHOUSE_USER")),
 		ClickHousePassword: lookup("AUDIT_CLICKHOUSE_PASSWORD"),
 		ClickHouseDatabase: strings.TrimSpace(lookup("AUDIT_CLICKHOUSE_DATABASE")),
-		InternalToken:     strings.TrimSpace(lookup("LEADS_INTERNAL_TOKEN")),
+		InternalToken:      strings.TrimSpace(lookup("LEADS_INTERNAL_TOKEN")),
 	}
 	if cfg.ClickHouseDatabase == "" {
 		cfg.ClickHouseDatabase = "audit"
