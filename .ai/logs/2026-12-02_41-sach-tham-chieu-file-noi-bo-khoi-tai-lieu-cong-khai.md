@@ -185,3 +185,37 @@
 ### Không có thay đổi nào khác về trạng thái hệ thống
 
 Phiên này chỉ thao tác trên **văn bản tài liệu** và **thao tác git**. Không sửa mã nguồn, không đổi schema, không đổi hành vi runtime ⇒ các mục 2.x của skill 12 (mô tả từng service) giữ nguyên.
+
+---
+
+## Phụ lục — Lượt bổ sung: xoá mục 9.3 "Git và remote" khỏi README
+
+### Yêu cầu của người dùng
+
+> "XÓA 9.3 Git và remote ... hãy xóa phần này đi và commit lại!!"
+
+**Ý nghĩa đã hiểu:** xoá hẳn mục **9.3 Git và remote** trong `README.md` — gồm bảng
+hai remote, hai lệnh `sync_remotes.py`, và câu giải thích nhánh `public`. Đây là
+thông tin về cách đẩy code nội bộ, không thuộc phần hướng dẫn dùng hệ thống.
+
+### Nhật ký thực hiện
+
+**Lệnh:** `StrReplace` xoá khối từ `### 9.3 Git và remote` tới dòng
+"Script tự tạo nhánh `public` với cây đã lọc, không sao chép lịch sử `main`."
+(kèm cả dấu `---` phân cách, giữ lại 1 dấu `---` trước mục 10).
+
+**Kết quả:** mục 9 còn lại 9.1 (Đóng gói Docker) và 9.2 (Kubernetes). Mục lục ở
+đầu README chỉ liệt kê tới cấp 2 nên **không** cần sửa.
+
+**Dọn thêm 1 tham chiếu treo:** dòng 213 trong bảng "Yêu cầu môi trường" ghi
+"Python ... chỉ cần cho `scripts/sync_remotes.py`" — sau khi xoá 9.3 thì mục 10
+không còn giới thiệu script này ⇒ đổi thành "chỉ cần cho một số script tiện ích".
+
+**Kiểm chứng:** `Grep` lại toàn README với pattern `remote|sync_remotes|itdoanh|apexfintech|public` ⇒ chỉ còn 3 kết quả hợp lệ: dòng Python (đã sửa), dòng `git clone https://github.com/itdoanh/apexcrm.git` (hướng dẫn clone cho người dùng — giữ nguyên), dòng `-var registry=registry.apexfintech.vn/apexcrm` (tên registry K8s — giữ nguyên). Cấu trúc heading xác nhận còn nguyên: 9.1 → 9.2 → 10.
+
+### Ảnh hưởng tới skill 12
+
+Không có. Việc này chỉ xoá nội dung khỏi README, không đổi hành vi hệ thống.
+Mục 4.6 (quy tắc cây công khai) và mục 63-64 vẫn đúng — việc dùng hai remote là
+**thực tế nội bộ**, chỉ là **không mô tả** trong tài liệu công khai nữa.
+

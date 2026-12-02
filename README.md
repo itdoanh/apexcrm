@@ -210,7 +210,7 @@ apexcrm/
 | Go | 1.27+ | Có — build 4 dịch vụ Go |
 | Rust | 1.98+ | Có — build 4 crate Rust |
 | Node.js | 24+ | Có — build và chạy web |
-| Python | 3.11+ | Không — chỉ cần cho `scripts/sync_remotes.py` |
+| Python | 3.11+ | Không — chỉ cần cho một số script tiện ích |
 
 **Tài nguyên tối thiểu:** Docker cần 6 GB RAM trở lên. Trên máy chỉ có 2 GB RAM, dùng chế độ chạy native (xem §6.2) — Docker chỉ giữ vai trò hạ tầng dữ liệu.
 
@@ -458,22 +458,6 @@ terraform apply -var environment=prod \
 ```
 
 Chi tiết trong `infra/terraform/README.md`.
-
-### 9.3 Git và remote
-
-| Remote | Nội dung | Danh tính commit |
-|---|---|---|
-| `itdoanh/apexcrm` | Toàn bộ dự án, gồm cả tài liệu nội bộ | `itdoanh` |
-| `apexfintech/crm` | Dự án, **loại trừ** tài liệu nội bộ | `apexfintech` |
-
-Đồng bộ cả hai remote bằng:
-
-```bash
-python scripts/sync_remotes.py --dry-run   # xem trước
-python scripts/sync_remotes.py             # thực hiện
-```
-
-Script tự tạo nhánh `public` với cây đã lọc, không sao chép lịch sử `main`.
 
 ---
 
