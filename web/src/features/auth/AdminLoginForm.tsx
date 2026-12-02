@@ -1,11 +1,7 @@
 import { useCallback, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  adminLoginPassword,
-  adminLoginTOTP,
-  type AdminLoginResponse,
-} from "@/features/auth/admin-api";
-import { ApiError } from "@/shared/api/client";
+import { adminLoginPassword, adminLoginTOTP, type AdminLoginResponse } from "@/features/auth/admin-api";
+import { AdminApiError } from "@/shared/api/admin-client";
 import { Button } from "@/shared/ui/Button";
 import { Icon } from "@/shared/ui/Icon";
 import { Input } from "@/shared/ui/Input";
@@ -40,8 +36,17 @@ export function AdminLoginForm() {
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
+  /**
+   * Chuyển lỗi từ API thành thông báo cho người dùng.
+   *
+   * Luồng đăng nhập quản trị gọi `adminFetch`, hàm đó ném lỗi `AdminApiError`
+   * — KHÁNG phải `ApiError` của client nghiệp vụ. Kiểm tra nhầm `ApiError` khiến
+   * mọi lỗi 403 rơi vào nhánh dự phòng và người dùng chỉ thấy câu chung chung
+   * "Đăng nhập thất bại", mất thông báo thật của server (ví dụ "mã xác thực
+   * hai yếu tố không đúng" hay "thông tin đăng nhập không đúng").
+   */
   const thongBaoLoi = (err: unknown): string => {
-    if (err instanceof ApiError) {
+    if (err instanceof AdminApiError) {
       return err.message;
     }
     return "Đăng nhập thất bại. Vui lòng thử lại.";

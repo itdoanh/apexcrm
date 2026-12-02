@@ -101,9 +101,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (domain.Ad
 				// Ghi nhật ký rồi trả lỗi chung, không phân biệt "sai email"
 				// với "sai mật khẩu": nếu phân biệt, kẻ tấn công dò được
 				// email quản trị nào tồn tại.
-				if logErr := tx.RecordAdminLogin(ctx, "", email, domain.AdminLoginOutcomeInvalidPassword, in.IP, in.UserAgent, in.DeviceID); logErr != nil {
-					return logErr
-				}
+				s.ghiNhatKyDangNhapThatBai(ctx, "", email, domain.AdminLoginOutcomeInvalidPassword, in)
 				return fmt.Errorf("thông tin đăng nhập không đúng: %w", domain.ErrForbidden)
 			}
 			return err
@@ -111,9 +109,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (domain.Ad
 		admin = found
 
 		if !found.IsActive {
-			if logErr := tx.RecordAdminLogin(ctx, found.ID, email, domain.AdminLoginOutcomeAccountDisabled, in.IP, in.UserAgent, in.DeviceID); logErr != nil {
-				return logErr
-			}
+			s.ghiNhatKyDangNhapThatBai(ctx, found.ID, email, domain.AdminLoginOutcomeAccountDisabled, in)
 			return fmt.Errorf("tài khoản đã bị khóa: %w", domain.ErrForbidden)
 		}
 
@@ -121,15 +117,11 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (domain.Ad
 		if err != nil {
 			// Chuỗi hash hỏng: coi như đăng nhập sai, nhưng vẫn ghi nhật ký
 			// để vận hành biết có dữ liệu lỗi.
-			if logErr := tx.RecordAdminLogin(ctx, found.ID, email, domain.AdminLoginOutcomeInvalidPassword, in.IP, in.UserAgent, in.DeviceID); logErr != nil {
-				return logErr
-			}
+			s.ghiNhatKyDangNhapThatBai(ctx, found.ID, email, domain.AdminLoginOutcomeInvalidPassword, in)
 			return fmt.Errorf("thông tin đăng nhập không đúng: %w", domain.ErrForbidden)
 		}
 		if !ok {
-			if logErr := tx.RecordAdminLogin(ctx, found.ID, email, domain.AdminLoginOutcomeInvalidPassword, in.IP, in.UserAgent, in.DeviceID); logErr != nil {
-				return logErr
-			}
+			s.ghiNhatKyDangNhapThatBai(ctx, found.ID, email, domain.AdminLoginOutcomeInvalidPassword, in)
 			return fmt.Errorf("thông tin đăng nhập không đúng: %w", domain.ErrForbidden)
 		}
 
@@ -181,9 +173,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (domain.Ad
 
 		// Bước hai: kiểm tra mã TOTP.
 		if err := s.verifyTOTP(found, in.TOTPCode); err != nil {
-			if logErr := tx.RecordAdminLogin(ctx, found.ID, email, domain.AdminLoginOutcomeInvalidTOTP, in.IP, in.UserAgent, in.DeviceID); logErr != nil {
-				return logErr
-			}
+			s.ghiNhatKyDangNhapThatBai(ctx, found.ID, email, domain.AdminLoginOutcomeInvalidTOTP, in)
 			return err
 		}
 
@@ -217,6 +207,34 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (domain.Ad
 	}
 	_ = admin
 	return result, nil
+}
+
+// ghiNhatKyDangNhapThatBai ghi một lần đăng nhập thất bại vào nhật ký.
+//
+// Lý do cần transaction RIÊNG: các lần thử sai mật khẩu / sai mã TOTP xảy
+// ra bên trong transaction đăng nhập, và transaction đó luôn rollback khi
+// trả lỗi. Nếu ghi nhật ký trong cùng transaction thì dòng ghi sẽ bị
+// rollback theo — tức là nhật ký đăng nhập **không bao giờ ghi được lần
+// thử sai**, dù tài liệu nghiệp vụ yêu cầu ghi lại mọi lần thử để phát
+// hiện dò mật khẩu.
+//
+// Vì vậy lần thử thất bại được ghi bằng transaction riêng, độc lập với
+// transaction đăng nhập: nó commit được dù transaction đăng nhập có rollback
+// hay không.
+//
+// Lỗi ghi nhật ký không làm hỏng luồng đăng nhập: người dùng vẫn nhận được
+// thông báo lỗi đúng, còn việc ghi nhật ký hỏng được ghi log cảnh báo.
+func (s *Service) ghiNhatKyDangNhapThatBai(ctx context.Context, adminID, email string, outcome domain.AdminLoginOutcome, in AdminLoginInput) {
+	if s.repo == nil {
+		return
+	}
+	err := s.repo.WithTx(ctx, func(tx Tx) error {
+		return tx.RecordAdminLogin(ctx, adminID, email, outcome, in.IP, in.UserAgent, in.DeviceID)
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "không ghi được nhật ký đăng nhập quản trị",
+			"email", email, "outcome", string(outcome), "error", err)
+	}
 }
 
 // ensureTOTPSecret trả về bí mật TOTP đang dùng của tài khoản, sinh mới

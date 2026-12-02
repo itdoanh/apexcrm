@@ -179,6 +179,35 @@ export interface AuthSession {
 }
 
 /**
+ * Doc phan JSON cua mot phan hoi HTTP.
+ *
+ * Backend tra loi theo RFC 9457 voi kieu noi dung `application/problem+json`.
+ * Kieu nay KHONG chua chuoi con `application/json`, nen neu kiem tra bang
+ * `includes("application/json")` thi phan JSON bi bo qua — `detail` va `title`
+ * (noi dung thong bao cho nguoi dung) mat hoan toan va nguoi dung chi thay
+ * thong bao chung chung.
+ *
+ * Vi vay ta chap nhan ca `application/json` lan `application/problem+json`.
+ * Neu phan hoi khong phai JSON (vi du HTML tu reverse proxy) thi tra `null`.
+ */
+export async function docJson(response: Response): Promise<unknown> {
+  const contentType = response.headers.get("Content-Type") ?? "";
+  const laJson =
+    contentType.includes("application/json") ||
+    contentType.includes("application/problem+json");
+  if (!laJson) {
+    return null;
+  }
+  try {
+    return await response.json();
+  } catch {
+    // Noi dung co kieu dich JSON nhung than phai JSON -> co the la HTML
+    // rong. Tra null de lop tren dung thong bao theo ma HTTP.
+    return null;
+  }
+}
+
+/**
  * Tra ve JSON tu backend.
  *
  * Backend tra loi theo RFC 9457 (`application/problem+json`) nen `detail` va
@@ -230,10 +259,7 @@ async function apiFetchWithRetry<T>(
     return undefined as T;
   }
 
-  const isJson = response.headers
-    .get("Content-Type")
-    ?.includes("application/json");
-  const payload: unknown = isJson ? await response.json() : null;
+  const payload: unknown = await docJson(response);
 
   if (!response.ok) {
     if (response.status === 401 && allowRefresh) {
@@ -288,11 +314,36 @@ function mapCode(status: number, payload: unknown): ApiErrorCode {
   return "internal";
 }
 
+/**
+ * Cat phan hau to ky thuat cua thong diep loi.
+ *
+ * Backend bo loi theo dang `<ly do>: <loi noi bo>` vi du "thong tin dang nhap
+ * khong dung: khong co quyen thuc hien thao tac nay". Phan sau dau hai cham la
+ * thong diep cua lop domain, nguoi dung khong can biet va no chi gay nhieu.
+ *
+ * Chi cat khi phan truoc dau hai cham van la cau hoan chinh — tuc la khong
+ * phai truong hop dau hai cham nam giua tieng Viet (vi du "mat khau: can it
+ * nhat 12 ky tu"). Neu khong chac chan thi giu nguyen thong diep.
+ */
+export function catChamNgoi(detail: string): string {
+  const viTri = detail.indexOf(": ");
+  if (viTri <= 0) {
+    return detail;
+  }
+  const phanDau = detail.slice(0, viTri).trim();
+  // Phan dau phai du dai va bat dau bang chu thuong (cau tieng Viet),
+  // neu khong thi dau hai cham nhieu kha nang nam trong chinh cau.
+  if (phanDau.length < 8 || !/[a-zà-ỹ]/.test(phanDau[0] ?? "")) {
+    return detail;
+  }
+  return phanDau;
+}
+
 /** Lay thong bao loi tieng Viet tu problem detail. */
 function readMessage(payload: unknown, status: number): string {
   const problem = payload as { detail?: unknown; title?: unknown } | null;
   if (problem && typeof problem.detail === "string" && problem.detail !== "") {
-    return problem.detail;
+    return catChamNgoi(problem.detail);
   }
   if (problem && typeof problem.title === "string" && problem.title !== "") {
     return problem.title;

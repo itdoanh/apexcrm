@@ -342,6 +342,35 @@ Tài khoản System Admin nằm **ngoài cây tổ chức**, có cổng đăng n
 
 **Bí mật TOTP chỉ sinh MỘT LẦN.** Nếu sinh lại ở mỗi lần đăng nhập, mã người dùng vừa quét từ QR cũ sẽ không khớp với bí mật đang lưu ⇒ không bao giờ xác nhận được. Đây là lỗi đã phát hiện khi chạy test tích hợp thật ở phiên 25.
 
+#### Xử lý lỗi đăng nhập — RFC 9457 + nhật ký thất bại (phiên 43)
+
+**403 là hành vi ĐÚNG của backend.** Sai thông tin đăng nhập ⇒ `domain.ErrForbidden` ⇒
+HTTP 403 với body kiểu RFC 9457 (`Content-Type: application/problem+json`).
+Người dùng thấy 403 nhưng **không biết lý do** — đó là lỗi ở tầng frontend.
+
+| Tầng | Lỗi trước phiên 43 | Đã sửa |
+|---|---|---|
+| `web/src/shared/api/client.ts` | `apiFetch` kiểm tra `Content-Type.includes("application/json")` ⇒ **`application/problem+json` không khớp** ⇒ payload bị ném đi | Thêm `docJson()` đọc được cả `application/json` lẫn `application/problem+json` |
+| `web/src/shared/api/admin-client.ts` | `adminFetch` có lỗi tương tự | Dùng `docJson()` |
+| `web/src/features/auth/AdminLoginForm.tsx` | Kiểm tra `err instanceof ApiError` nhưng luồng admin ném `AdminApiError` ⇒ **`instanceof` luôn false** | Đổi sang `AdminApiError` |
+| `services/iam/internal/service/system_admin.go` | Ghi `tx.RecordAdminLogin` **bên trong** transaction đăng nhập, mà transaction đó rollback khi trả lỗi ⇒ **lần thử sai không bao giờ được ghi** | `ghiNhatKyDangNhapThatBai()` dùng **transaction riêng** |
+
+Kết quả trước / sau (kiểm chứng bằng trình duyệt thật):
+
+| Tình huống | Trước | Sau |
+|---|---|---|
+| Admin — sai mật khẩu | "Yêu cầu thất bại với mã 403." | "thông tin đăng nhập không đúng" |
+| Admin — sai TOTP | "Đăng nhập thất bại. Vui lòng thử lại." | "mã xác thực hai yếu tố không đúng" |
+| Nghiệp vụ — sai mật khẩu | "Yêu cầu thất bại với mã 403." | "thông tin đăng nhập không đúng" |
+
+Thông điệp hiện dùng **chữ thường** vì lấy nguyên văn `detail` của backend.
+`catChamNgoi()` trong `client.ts` cắt phần hậu tố kỹ thuật do Go bọc lỗi domain
+(`": không có quyền thực hiện thao tác này"`).
+
+**Bảng `system_admin_login_logs` sau khi sửa** (SQL trực tiếp):
+`INVALID_PASSWORD` = 2, `INVALID_TOTP` = 1, `SUCCESS` = 63, `TOTP_REQUIRED` = 68.
+Trước sửa `INVALID_PASSWORD` và `INVALID_TOTP` đều **0 dòng**.
+
 **Endpoint (tất cả yêu cầu token System Admin trừ `/auth/login`):**
 
 | Method | Đường dẫn | Ý nghĩa |
@@ -1048,6 +1077,15 @@ scripts/run-native.ps1 -Stop    # dung toan bo
 **Trang thái phiên 42 (2026-12-02):** đang chạy. 4 service Go + 4 crate Rust + Vite,
 health 200/200/200/200, web CRM và web Admin 200, dev login trả token
 (`expires_in: 900`), engine `apex-distribution` đang consume `crm.leads.lifecycle`.
+
+> **Lưu ý (phiên 43): tiến trình có thể bị dừng khi máy không hoạt động.**
+> Khi bắt đầu phiên 43, cả **8 tiến trình service đã bị dừng** (khoảng 1,5 giờ
+> không ai chạy) trong khi hạ tầng Docker vẫn còn 9 container `healthy`. Triệu
+> chứng: `Invoke-WebRequest http://127.0.0.1:8080/health` báo *"Unable to connect
+> to the remote server"* nhưng `docker ps` vẫn ra đủ container.
+> ⇒ **Trước khi test, luôn kiểm tra tiến trình** (`Get-Process -Name iam,
+> gateway-bff, leads, notify, apex-*`) và chạy lại `scripts/run-native.ps1` nếu
+> đã chết. Trình duyệt sẽ báo `chrome-error://chromewebdata/` khi Vite đã tắt.
 
 > **Bắt buộc: build lại release Rust trước khi chạy.**
 > `scripts/run-native.ps1` **không** build crate Rust — nó chỉ chạy sẵn
@@ -1792,3 +1830,4 @@ hồng, ~62 thông báo.
 | 2026-12-02 | 40 | **README toàn hệ thống + đồng bộ hai remote.** Viết lại `README.md` (10 mục: tổng quan, kiến trúc, cây tổ chức & phân bổ nhiều tầng, cấu trúc mã, yêu cầu môi trường, khởi động native + Docker Compose, hướng dẫn dùng, kiểm chứng, triển khai, tài liệu tham chiếu). Thêm `yeucau.md` vào `EXCLUDED_PATHS` của `scripts/sync_remotes.py`. Sửa engine phân bổ nhiều tầng: `cap_tran_cua_duong_dien` tính theo **nhánh đi xuống** (không theo đường đi của actor), `swrr_state_key` dùng **node hiện tại** (mỗi cấp một con trỏ xoay riêng), `AUTO_WEIGHTED` nhảy thẳng tới nút được cấu hình. Test Rust: 20 unit + 18 integration (PostgreSQL/Valkey) + 3 Kafka xanh. Xem mục 2.3.3, 9. |
 | 2026-12-02 | 41 | **Sạch tham chiếu file nội bộ khỏi tài liệu công khai.** Yêu cầu PO: *"TẤT CẢ FILE REMOTE, doc có chứa thông tin về yeucau hay các file khác không commit lên apexfintech đều KHÔNG ĐƯỢC CÓ THÔNG TIN NÀO"*. Sửa 9 file: `README.md` (6 chỗ), `docs/00`, `docs/02` (3), `docs/03`, `docs/06` (3), `docs/07` (3), `docs/10` (2), `docs/11` (3), `infra/terraform/README.md` (1). Cách thay: `` `yeucau.md` §X `` → `yêu cầu nghiệp vụ §X` — giữ số mục để vẫn tra được đặc tả gốc mà không lộ tên file; bỏ hẳn các dòng trỏ `.ai/`, `.cursor/`, `AGENTS.md`, `docs/PENDING-QUESTIONS.md`. **Một lỗi làm trong lúc sửa**: `StrReplace` với `new_string` rỗng đã xoá mất mục 2 của danh sách "QUY TRÌNH ĐỔI SCHEMA" trong `docs/10`, lần sửa sau lại chèn sai vị trí (đè mục 3) ⇒ phát hiện nhờ `Read` lại file, đã khôi phục đủ cả 3 mục và xác nhận bằng `git diff`. Chuẩn hoá LF + không BOM cho 9 file (5 file bị CRLF do công cụ sửa văn bản). **Kiểm chứng**: quét mọi file `.md` trong cây làm việc ⇒ 0 tham chiếu; `git worktree add --detach apexfintech/main` quét lại **trên cây đã đẩy** ⇒ 0 tham chiếu; `git ls-tree -r apexfintech/main` = 559 file, không file bị loại nào; `itdoanh/main` = 617 file, **đầy đủ** (`.ai/`, `yeucau.md`, `AGENTS.md` còn nguyên). Đồng bộ: commit `0e5a27a` (tài liệu) + `809e24d` (gofmt/cargo fmt, 19 file). **Mục 4.6 mới** ghi quy tắc bắt buộc cho cây công khai. **Chưa làm** (PO chủ động chọn giữ): ~250 tham chiếu trong **comment mã nguồn** (Rust/Go/TS/SQL/YAML/PS1). **Lượt bổ sung**: PO yêu cầu **xoá mục 9.3 "Git và remote"** khỏi `README.md` (bảng hai remote + hai lệnh `sync_remotes.py` + giải thích nhánh `public`) — đây là thông tin đẩy code nội bộ, không thuộc hướng dẫn dùng hệ thống. Dọn thêm dòng treo ở mục 5 (Python "chỉ cần cho `scripts/sync_remotes.py`" → "một số script tiện ích"). Xem mục 4.6, 9. |
 | 2026-12-02 | 42 | **Khởi động toàn hệ thống để PO test.** Yêu cầu PO: *"khởi động toàn hệ thống để tôi vào test"*. **Phát hiện quan trọng**: release binary của crate Rust được build lần cuối **12/01**, còn phiên 39 đã sửa engine phân bổ đa tầng (`apex-routing-rs/src/phan_bo.rs`, `apex-domain-rs/src/routing.rs`) ⇒ **build lại release trước khi chạy**, nếu không sẽ test nhầm code cũ. Đã chạy `cargo build --release --workspace` (1m50s, exit 0) rồi `scripts/run-native.ps1`. **Kiểm chứng**: health 4 service Go = 200/200/200/200; web CRM + web Admin = 200; dev login `POST /api/v1/auth/dev` trả token (`expires_in: 900`); 8/8 tiến trình đang chạy; engine `apex-distribution` đang consume `crm.leads.lifecycle` (offset 46/35/33). **Phát hiện trạng thái dữ liệu**: bảng `distribution_policies` **rỗng (0 dòng)** — xác nhận bằng SQL trực tiếp lẫn `GET /api/v1/distribution/policies` (`{"data":[]}`) ⇒ lead mới sẽ dừng ở nút gốc `t1`, **chưa kiểm chứng được** cascade đa tầng trên máy dev (thêm mục 8.6). Cấu trúc cây mẫu xác nhận đủ 6 cấp, 8 nút; 9 tài khoản mẫu. Ghi vào mục 2.5 (trạng thái đang chạy + cảnh báo phải build lại release) và mục 8.6. **Không sửa mã nguồn** trong phiên này. |
+| 2026-12-02 | 43 | **Sửa lỗi 403 khi đăng nhập System Admin.** Yêu cầu PO: *"server lỗi 403 ở đăng nhập admin"*. **Chẩn đoán (phiên 43)**: 403 là hành vi **ĐÚNG** của backend — sai thông tin đăng nhập ⇒ `domain.ErrForbidden` ⇒ HTTP 403 với body RFC 9457 (`Content-Type: application/problem+json`). Vấn đề thật là frontend **không hiển thị được lý do**, do **3 lỗi độc lập**: (1) `web/src/shared/api/client.ts` kiểm tra `Content-Type.includes("application/json")` ⇒ **`application/problem+json` không khớp** ⇒ payload bị ném đi; (2) `web/src/shared/api/admin-client.ts` có lỗi tương tự; (3) `web/src/features/auth/AdminLoginForm.tsx` kiểm tra `err instanceof ApiError` trong khi luồng admin ném `AdminApiError` ⇒ **`instanceof` luôn false** ⇒ rơi vào nhánh dự phòng. **Sửa**: thêm `docJson()` (đọc được cả `application/json` lẫn `application/problem+json`) và `catChamNgoi()` (cắt hậu tố kỹ thuật do Go bọc lỗi domain) vào `client.ts`; `adminFetch`/`readMessage` dùng hai hàm đó; `AdminLoginForm` đổi sang `AdminApiError`. **Sửa lỗi audit log (phiên 43)**: `services/iam/internal/service/system_admin.go` ghi `tx.RecordAdminLogin` **bên trong** transaction đăng nhập, mà transaction đó rollback khi trả lỗi ⇒ bảng `system_admin_login_logs` **không bao giờ ghi được lần thử sai** (đã xác nhận bằng SQL: `INVALID_PASSWORD` và `INVALID_TOTP` đều 0 dòng) ⇒ thêm `ghiNhatKyDangNhapThatBai()` dùng **transaction riêng**, lỗi ghi log chỉ ghi `WarnContext` không làm hỏng luồng đăng nhập. **Một lỗi tự phát hiện trong lúc sửa**: lần ghi đầu đặt hàm mới *giữa* khối chú thích doc của `AdminLogin` làm chú thích bị cắt đôi ⇒ đã sửa lại (giữ khối chú thích liền mạch, đặt hàm phụ **sau** `AdminLogin`). **Một lỗi khác**: `admin-client.ts` bị ghi bằng CRLF (178 dòng) trong khi `.gitattributes` quy định `* text=auto eol=lf` ⇒ đã chuyển về LF, không BOM. **Kiểm chứng**: `gofmt -l` sạch, `go vet`/`go build` exit 0, `go test ./...` xanh toàn IAM; web `tsc --noEmit` sạch + `npm run build` exit 0; **trình duyệt thật**: sai mật khẩu ⇒ "thông tin đăng nhập không đúng", sai TOTP ⇒ "mã xác thực hai yếu tố không đúng", đúng cả hai ⇒ vào `/admin/system-admin` có token; nghiệp vụ sai mật khẩu ⇒ "thông tin đăng nhập không đúng". **SQL sau sửa**: `INVALID_PASSWORD` = 2, `INVALID_TOTP` = 1, `SUCCESS` = 63, `TOTP_REQUIRED` = 68. **Phát hiện thêm**: khi bắt đầu phiên, cả **8 tiến trình service đã bị dừng** (khoảng 1,5 giờ không ai chạy) trong khi 9 container Docker vẫn `healthy` ⇒ đã chạy lại `scripts/run-native.ps1` và ghi cảnh báo vào mục 2.5. **`npm run lint` chưa chạy được** — ESLint không có trong `web/node_modules` (thiếu dependency, không phải lỗi do thay đổi lần này). Xem mục 2.2.3 (mục con mới), 2.5, 9. |

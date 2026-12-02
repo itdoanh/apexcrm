@@ -1,3 +1,5 @@
+import { catChamNgoi, docJson } from "@/shared/api/client";
+
 /**
  * Client goi API cua System Admin (`/api/v1/admin/*`).
  *
@@ -92,11 +94,16 @@ function mapCode(status: number, payload: unknown): ApiErrorCode {
   return "internal";
 }
 
-/** Lay thong bao loi tieng Viet tu problem detail. */
+/**
+ * Lay thong bao loi tieng Viet tu problem detail.
+ *
+ * Phan hau to ky thuat cua thong diep ("... : khong co quyen thuc hien thao
+ * tac nay") duoc cat bo; xem `catChamNgoi` trong `shared/api/client.ts`.
+ */
 function readMessage(payload: unknown, status: number): string {
   const problem = payload as { detail?: unknown; title?: unknown } | null;
   if (problem && typeof problem.detail === "string" && problem.detail !== "") {
-    return problem.detail;
+    return catChamNgoi(problem.detail);
   }
   if (problem && typeof problem.title === "string" && problem.title !== "") {
     return problem.title;
@@ -157,10 +164,7 @@ export async function adminFetch<T>(
     return undefined as T;
   }
 
-  const isJson = response.headers
-    .get("Content-Type")
-    ?.includes("application/json");
-  const payload: unknown = isJson ? await response.json() : null;
+  const payload: unknown = await docJson(response);
 
   if (!response.ok) {
     throw new AdminApiError(
